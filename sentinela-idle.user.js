@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.5.0
+// @version     2.5.1
 // @description Fila de baús e ovos, equipe, inventário e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -1157,10 +1157,12 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
   }
 
   // Aviso aberto sem ninguém por perto trava a noite toda. Pega o prêmio de login e
-  // fecha avisos simples após dois minutos sem toque. Nunca confirma nada.
+  // fecha avisos simples após dois minutos sem toque. O resultado de uma luta que a sessão
+  // não começou só informa, então espera 15 segundos. Nunca confirma nada.
   function dismiss(j, lastTouch) {
     const box = modal();
-    const patience = box && j.options.gifts && $('.lgn', box) ? 10000 : 2 * MIN;
+    const patience = box && j.options.gifts && $('.lgn', box) ? 10000 :
+      box && $('.tw-res.win,.tw-res.lose,.dch.big', box) ? 15000 : 2 * MIN;
     if (!box || Date.now() - Math.max(lastTouch, j.pausedAt || 0) < patience) return;
     if ($('canvas,input,textarea,select', box) || $('#modalBox', box)?.matches('.m-pvp')) return;
     const login = $('[data-act="lgnGet"]', box);
@@ -1266,7 +1268,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     report('Relendo a tela', reason);
     throw interrupted;
   }
-  function progress() { job.strikes = job.retries = 0; }
+  function progress() { job.strikes = job.retries = job.refusals = 0; }
   function waitForScreen() {
     const box = $('#modalBox', modal());
     log.add('wait', { phase: job.phase, reason: box ? 'janela ' + box.className.replace('modal-box', '').trim() : $('.fu-stage') ? 'animação' : 'outra luta' });
@@ -1445,7 +1447,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     const { button, size } = action;
     report(nameOf(key), 'Abrindo ' + size + ' · ' + j.opened + ' confirmados');
     const pending = { key, size, at: Date.now(), previous: result(), before: stock(key),
-      deadline: Date.now() + (key === 'ovo' ? 30000 : 120000), toasts: new Set(all('#toasts .toast')) };
+      quiet: Date.now() + 16000, deadline: Date.now() + (key === 'ovo' ? 30000 : 120000), toasts: new Set(all('#toasts .toast')) };
     click(button);
     j.pending = pending;
     await wait(150);
@@ -1473,6 +1475,43 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     j.cool[key] = Date.now() + ms;
     note(line);
     if (++j.strikes >= 3) hold(line);
+  }
+
+  // O jogo às vezes aceita o clique e não abre janela: servidor lento, pedido anterior em
+  // curso ou janela fechada antes da leitura. Cada pedido dele leva até 14 s (duas
+  // tentativas de 7 s), e mais quando ele mesmo avisa que vai esperar.
+  function windowless(j, fresh) {
+    const p = j.pending, now = Date.now();
+    const pacing = fresh.map(t => t.match(/continua em (\d+)s/i)).find(Boolean);
+    if (pacing) p.quiet = now + pacing[1] * 1000 + 16000;
+    const busy = fresh.map(t => t.match(/Espere os baús terminarem.*?(\d+)s/i)).find(Boolean);
+    const refused = busy || fresh.some(t => /demorou para responder|Não deu para abrir o baú/i.test(t));
+    // Estoque menor por 4 s seguidos prova que abriu. Um instante só pode ser a bandeja redesenhando.
+    p.lowAt = stock(p.key) < p.before ? p.lowAt || now : 0;
+    const opened = p.lowAt && now - p.lowAt > 4000;
+    if (!refused && !opened && now < p.quiet) return false;
+    log.fail('lost', refused ? 'o jogo recusou a abertura' : 'nenhuma janela abriu', { key: p.key, n: p.size, before: p.before, stock: stock(p.key) });
+    if (!refused && p.lowAt) {
+      countByStock(j);
+      return true;
+    }
+    // Um baú recém-chegado pode esconder a abertura no estoque. Com limite, conta o lote.
+    if (!refused && Number.isFinite(j.remaining[p.key])) debit(j, p.size, false);
+    j.pending = null;
+    const pause = Math.max(3000 * ++j.refusals, busy ? busy[1] * 1000 + 500 : 0);
+    if (j.refusals > 3) {
+      j.cool[p.key] = now + 60000;
+      note(nameOf(p.key) + ': o jogo não está abrindo agora. Tento de novo em 1 min.');
+    } else {
+      j.resumeAt = now + pause;
+      report(nameOf(p.key), 'O jogo não abriu. Tento de novo em ' + Math.ceil(pause / 1000) + ' s.');
+    }
+    return true;
+  }
+  function countByStock(j) {
+    const p = j.pending;
+    debit(j, Math.max(1, Math.min(p.size, p.before - stock(p.key))));
+    j.rewards.add('hero').add('item');
   }
 
   function petNotice() {
@@ -1557,6 +1596,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       note('Resumo fechado. Reservei o lote no limite sem repetir.');
       return;
     }
+    if ((!box || box === p.previous) && windowless(j, fresh)) return;
     const progress = text($('.cxg-h h2', box)).match(/(\d+)\s+de\s+(\d+)$/i);
     if (progress && box !== p.previous && Number(progress[2]) === p.size && p.step !== progress[1]) {
       p.step = progress[1];
@@ -1667,8 +1707,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       // O resultado da luta cobriu a janela do baú. O estoque diz se ele abriu.
       const p = j.pending;
       if (p.seen || stock(p.key) < p.before) {
-        debit(j, p.size);
-        j.rewards.add('hero').add('item');
+        countByStock(j);
       } else if (Date.now() - p.at > 8000) j.pending = null;
       else return wait(200);
     }
@@ -1746,7 +1785,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     const home = playing() ? 'jogar' : 'baus';
     const j = job = { home, options, keys, remaining, epoch: 0, opened: 0, unverified: 0, totals: {},
       rewards: new Set(), sinceUpdate: 0, full: null, wins: 0, fusions: 0, sales: 0, refines: 0,
-      strikes: 0, retries: 0, cool: {}, built: new Set(), lost: new Map(), budget: routines.budget(),
+      strikes: 0, retries: 0, refusals: 0, cool: {}, built: new Set(), lost: new Map(), budget: routines.budget(),
       startedAt: Date.now(), phase: 'ocioso', time: {} };
     nextCycle(j);
     const idle = !keys.some(key => j.batch[key]);
