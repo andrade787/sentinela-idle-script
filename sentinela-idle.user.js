@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.2
+// @version     2.7.3
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -625,6 +625,50 @@ function createPower() {
     };
   }
 
+  // Refino: bônus de cada nível, custo médio somado do +0 até ele, já com as falhas (docs/02, 4.2 e 4.3), e a
+  // linha extra do +6 espalhada entre os seis atributos.
+  const BONUS = [0, 0.03, 0.06, 0.09, 0.13, 0.17, 0.22], FRAGS = [0, 10, 30, 60, 116, 218, 417], COINS = [0, 1, 3, 7, 16.6, 37.6, 85.4];
+  const COIN = { 4: 6000, 5: 15000, 6: 40000, 7: 100000, 8: 250000 }, EXTRA = { 4: 23, 5: 28, 6: 35.5, 7: 46, 8: 62 };
+  function refined(item, level) {
+    const factor = (1 + BONUS[level]) / (1 + BONUS[item.refine]), stats = {};
+    for (const key in item.stats) stats[key] = item.stats[key] * factor;
+    if (level === 6) for (const key of FLAT.slice(0, 6)) stats[key] = (stats[key] || 0) + EXTRA[item.rank] / 6;
+    return { ...item, stats };
+  }
+  // Os refinos que mais fortalecem a equipe pelo que custam, até o ouro acabar. Primeiro cada peça até o +3,
+  // que nunca falha, depois até o +6.
+  function refinePlan(heroes, kits, gold, price = 1 / 150, coin = 1 / 1.2e6) {
+    const strength = heroes.map((h, i) => powerOf(h, Object.values(kits[i]).filter(Boolean))), all = strength.reduce((a, b) => a + b, 0), steps = [];
+    heroes.forEach((h, i) => {
+      for (const slot of ['Arma', 'Peitoral', 'Calça', 'Bota']) {
+        let item = kits[i][slot], before = strength[i];
+        if (!COIN[item?.rank] || !(item.refine >= 0)) continue;
+        for (const level of [3, 6]) {
+          if (item.refine >= level) continue;
+          const next = { ...refined(item, level), refine: level }, after = powerOf(h, Object.values({ ...kits[i], [slot]: next }).filter(Boolean));
+          const cost = { frags: FRAGS[level] - FRAGS[item.refine], gold: (COINS[level] - COINS[item.refine]) * COIN[item.rank] };
+          steps.push({ ...cost, gain: (after - before) / all, worth: (after - before) / (cost.frags * price + cost.gold * coin) });
+          item = next;
+          before = after;
+        }
+      }
+    });
+    let left = gold;
+    return steps.sort((a, b) => b.worth - a.worth).filter(step => step.gain > 0 && step.gold <= left && (left -= step.gold, true));
+  }
+  // Ganho e ouro gasto com os primeiros fragmentos do plano. O último passo entra pela metade que couber.
+  function refineGain(plan, frags) {
+    const sum = { gain: 0, gold: 0 };
+    for (const step of plan) {
+      const part = Math.min(1, frags / step.frags);
+      if (!(part > 0)) break;
+      sum.gain += step.gain * part;
+      sum.gold += step.gold * part;
+      frags -= step.frags;
+    }
+    return sum;
+  }
+
   // Troca de herói. Quem chega em nível baixo alcança os outros em um ou dois dias, porque os primeiros
   // níveis custam pouco. Pesa os próximos 14 dias.
   const DAYS = [[0, 0.05], [1, 0.1], [3, 0.2], [7, 0.3], [14, 0.35]];
@@ -682,7 +726,7 @@ function createPower() {
     }));
   }
 
-  return { RARITY, SLOTS, STATS, parseItem, powerOf, levelAfter, workshop, swapGain, ratioAfter, guessBase, grade };
+  return { RARITY, SLOTS, STATS, parseItem, powerOf, levelAfter, workshop, swapGain, ratioAfter, guessBase, grade, refinePlan, refineGain };
 }
 // Inventário, Forja e Coleção. Só interage pela interface do jogo.
 // As regras vêm de docs/02-itens-forja.md e docs/01-herois.md.
@@ -2476,7 +2520,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     await filter('r', rank);
     await filter('cur', cur);
     await filter('mode', mode);
-    await filter('sort', mode === 'auc' ? 'end' : 'new');
+    await filter('sort', kind === 'frag' ? 'pf' : mode === 'auc' ? 'end' : 'new');
     for (let i = 0; i < pages; i++) {
       const more = $('#panel [data-act="mkMore"]'), n = cards().length;
       if (!ready(more)) break;
@@ -2502,6 +2546,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   function parseOffer(card) {
     const price = $('.mkc-p .mk-cur', card), title = valueOf('.mkc-n b', card), small = valueOf('.mkc-n small', card);
     if (card.matches('.mine') || !price) return null;
+    // "2K fragmentos" é arredondado. A quantidade por diamante é mais exata.
+    const each = figure(valueOf('.mkc-l', card).match(/^([\d,]+[KMBT]?) fragmentos por diamante/)?.[1]);
+    if (card.matches('.mkc-fr')) return each > 0 ? { id: card.dataset.id, kind: 'frag', title, cur: 'dia', price: figure(text(price)), count: each * figure(text(price)) } : null;
     const found = { id: card.dataset.id, rank: rankOf(card), title, name: title.replace(/\s*\+\d+$/, ''), sealed: card.dataset.vs === '1',
       cur: price.matches('.dia') ? 'dia' : 'gold', price: figure(text(price)) };
     if (!(found.price > 0) || !(found.rank >= 0)) return null;
@@ -2530,7 +2577,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const best = outs.map(i => ({ gain: power.swapGain(team, shop.kits, i, o, rate), out: team[i] })).sort((a, b) => b.gain - a.gain)[0];
     return best ? { ...best, gain: best.gain - (home[o.role] || 0) } : { gain: -1 };
   }
-  const label = o => o.title + ' ' + power.RARITY[o.rank] + (o.level ? ' nível ' + o.level : '');
+  const label = o => o.title + (o.kind === 'frag' ? ' de refino' : ' ' + power.RARITY[o.rank]) + (o.level ? ' nível ' + o.level : '');
 
   // Reserva para renovar o VIP quando ele estiver perto do fim.
   async function budget(j) {
@@ -2543,17 +2590,18 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const card = $('#panel .mk-grid .mkc[data-act="mkOpen"][data-id="' + o.id + '"]');
     if (!ready(card)) return false;
     click(card);
-    const top = await until(() => sheet('.mkm-top.r' + o.rank), 5000);
+    const top = await until(() => sheet(o.kind === 'frag' ? '.mkm-top' : '.mkm-top.r' + o.rank), 5000);
     await wait(250);
-    if (top && valueOf('b', top) === o.title) return true;
+    if (top && valueOf('b', top) === o.title + (o.kind === 'frag' ? ' de refino' : '')) return true;
     await closeSheet();
     return false;
   }
   async function buyOne(o) {
     if (!await openOffer(o)) return false;
     const button = () => sheet('[data-act="mkBuy"][data-id="' + o.id + '"]');
-    const asked = button()?.dataset.confirm?.match(/ por ([\d,]+[KMBT]?) (diamantes|de ouro)\?$/);
-    // O preço da pergunta precisa ser o mesmo que decidiu a compra.
+    // O preço da pergunta precisa ser o mesmo que decidiu a compra. A de fragmentos só mostra o preço na ficha.
+    const asked = o.kind === 'frag' ? [0, valueOf('.mkm-buy .mk-cur.dia', modal()), 'diamantes'] :
+      button()?.dataset.confirm?.match(/ por ([\d,]+[KMBT]?) (diamantes|de ouro)\?$/);
     if (!ready(button()) || !asked || figure(asked[1]) !== o.price || asked[2] !== currency(o.cur)) { await closeSheet(); return false; }
     report('Mercado', 'Comprando ' + label(o) + ' por ' + show(o.price) + ' ' + currency(o.cur) + '.');
     click(button());
@@ -2567,6 +2615,29 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     // Sem resposta clara, para por aqui: repetir poderia comprar duas vezes.
     if (!result.ok && !result.line) defer('Compra sem confirmação na tela. Confira o Histórico do Mercado.', 6 * HOUR, true);
     return result.ok;
+  }
+
+  // Com ouro sobrando, fragmento de refino costuma ser o que mais rende por diamante. O plano de refino da
+  // equipe diz quanto o ouro de hoje e o de amanhã conseguem usar. O que passa disso não conta no preço.
+  async function fragments(j, { team, shop }, money) {
+    const have = figure(valueOf('#wallet .cur.frag')) || 0, plan = power.refinePlan(team, shop.kits, money.gold * 2);
+    if (!j.options.refine || money.dia < 1 || !(plan.reduce((sum, step) => sum + step.frags, 0) > have + 100)) return null;
+    const now = power.refineGain(plan, have);
+    const seen = (await scan({ kind: 'frag', cur: '', rank: '', mode: '', pages: 1 })).filter(o => o.kind === 'frag').map(o => {
+      const { gain, gold } = power.refineGain(plan, have + o.count);
+      return { ...o, gain: gain - now.gain, ratio: (gain - now.gain) / (o.price + (gold - now.gold) / GOLD) };
+    }).sort((a, b) => b.ratio - a.ratio);
+    const pick = seen.find(o => o.price <= money.dia && o.ratio >= WORTH && o.gain >= SMALL);
+    log.add('scan', { kind: 'frag', seen: seen.length, have, top: seen[0] && { name: seen[0].title, price: seen[0].price, gain: Math.round(seen[0].gain * 1e4) / 1e4 } });
+    if (!pick || !await buyOne(pick)) return null;
+    money.dia -= pick.price;
+    progress();
+    log.add('buy', { key: label(pick), price: pick.price, cur: 'dia', gain: Math.round(pick.gain * 1e4) / 1e4 });
+    note('Comprado no Mercado: ' + label(pick) + ' por ' + pick.price + ' diamantes, para usar o ouro que está sobrando.');
+    // Chegam pelo Correio e vão direto para a Forja.
+    j.due.gifts = Date.now() + 1000;
+    j.due.refine = Date.now() + 20000;
+    return pick;
   }
 
   async function shopping(j) {
@@ -2592,6 +2663,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (money.gold >= 100000) rounds.push({ kind: 'item', cur: 'gold', rank: Math.min(5, Math.max(3, worst + 1)), pages: 4 }, { kind: 'hero', cur: 'gold', rank: '', pages: 4 });
     const bought = [], allowed = kind => kind === 'hero' ? j.options.team : j.options.gear;
     let best = null;
+    const lot = await fragments(j, place, money);
+    if (lot) bought.push(lot);
     for (const round of rounds.filter(({ kind }) => allowed(kind))) {
       const seen = await scan({ ...round, mode: 'fix' });
       const priced = o => {
