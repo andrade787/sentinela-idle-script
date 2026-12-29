@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.3
+// @version     2.7.4
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -1098,16 +1098,16 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
   const frags = () => amount(valueOf('#wallet .cur.frag')) || 0;
   const budget = () => ({ today: new Date().toDateString(), keep: gold() * 0.4 });
 
-  // Pontos médios do item, custo de cada passo e quanto ele rende por fragmento, já contando as
-  // falhas e a linha extra do +6 (docs/02, 4.2 e docs/10, "Ouro e fragmentos").
+  // Pontos médios do item. Para cada nível, o que falta até o +3, que nunca falha, ou depois dele até o
+  // +6: fragmentos, ouro e ganho em % dos pontos, na média, com as falhas e a linha extra (docs/02, 4.3).
   const POINTS = { 4: 69, 5: 112, 6: 142, 7: 160, 8: 180 };
   const BASE = { 4: 6000, 5: 15000, 6: 40000, 7: 100000, 8: 250000 };
-  const STEPS = [[10, 1, 0.3], [20, 2, 0.15], [30, 4, 0.1], [40, 7, 0.13], [50, 11, 0.14], [60, 16, 0.2]];
+  const STEPS = [[60, 7, 9], [50, 6, 6], [30, 4, 3], [357, 78, 40], [301, 69, 36], [199, 48, 32]];
   const WORTH = ['arma', 'mouse', 'mousepad', 'teclado'];
   // O mesmo refino vale mais em quem tem mais Poder. O custo pesa pelo que está mais curto no saldo.
   function worthOf(p) {
-    const [frag, times, rate] = STEPS[p.level];
-    return POINTS[p.rarity] * p.strength * rate * frag / (frag / frags() + BASE[p.rarity] * times / gold());
+    const [frag, times, gain] = STEPS[p.level];
+    return POINTS[p.rarity] * p.strength * gain / (frag / frags() + BASE[p.rarity] * times / gold());
   }
 
   async function refine(j) {
@@ -2307,17 +2307,29 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
 
   // Cada anúncio e cada filtro pede outra leitura ao servidor, e elas entram em fila. Uma só pode levar 25 s.
   const refresh = () => $('#panel [data-act="mkRefresh"]');
-  const settled = async (ms = 75000) => { await wait(350); return until(() => refresh() && !refresh().disabled, ms); };
+  const free = async (ms = 75000) => { await wait(350); return until(() => refresh() && !refresh().disabled, ms); };
+  // O jogo redesenha o painel quando a resposta chega. Até lá, a lista na tela ainda é a do filtro anterior.
+  const PAUSE = MIN / 30;
+  let drawn = 0, observed = null;
+  async function settled(asked) {
+    const answered = () => drawn > asked + 60 || Date.now() - asked > PAUSE * 5;
+    await until(() => answered() && Date.now() - Math.max(drawn, asked) > PAUSE, 60000);
+    return free();
+  }
   const locked = () => !!$('#panel .mkp .mk-cert');
   async function enter(tab) {
     await go('mercado');
     const button = await until(() => $('#panel [data-act="mkTab"][data-v="' + tab + '"]'), 9000);
+    if (observed !== $('#panel')) {
+      observed = $('#panel');
+      new MutationObserver(() => { drawn = Date.now(); }).observe(observed, { childList: true });
+    }
     if (!ready(button)) defer('O Mercado não abriu. Tento de novo em 30 min.', 30 * MIN);
     if (!button.matches('.on')) { click(button); await wait(400); }
     // Moeda, tipo de venda e "Limpar" ficam escondidos atrás de "+ Mais filtros".
     const more = $('#panel .rp-more');
     if (ready(more) && !ready(refresh()) && !refresh()?.disabled) { click(more); await wait(300); }
-    if (!await settled()) defer('O Mercado está demorando para responder. Tento de novo em 5 min.', 5 * MIN);
+    if (!await free()) defer('O Mercado está demorando para responder. Tento de novo em 5 min.', 5 * MIN);
   }
   async function closeSheet() {
     const close = $('.mclose[data-act="closeModal"]', modal() || null) || $('[data-act="closeModal"]', modal() || null);
@@ -2376,12 +2388,12 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     // A lista de heróis é redesenhada a cada clique, então a carta é sempre procurada de novo.
     const card = () => $(hero ? '#panel .ag-grid .agc[data-act="agSel"][data-id="' + g.id + '"]' :
       '#panel .grid.items .icard[data-act="item"][data-id="' + g.id + '"]');
-    const free = () => ready(card()) && rankOf(card()) === g.rank && !$('.vm-sb,.lk,.lkc,.pk-eq,.hu-tags,[data-bri],.br', card()) && !card().matches('.eqd,.tm,.msel');
-    if (!await until(free, 3000)) return false;
+    const loose = () => ready(card()) && rankOf(card()) === g.rank && !$('.vm-sb,.lk,.lkc,.pk-eq,.hu-tags,[data-bri],.br', card()) && !card().matches('.eqd,.tm,.msel');
+    if (!await until(loose, 3000)) return false;
     click(card());
     const button = await until(() => $('[data-act="listOpen"][data-kind="' + g.kind + '"][data-id="' + g.id + '"]', hero ? $('#panel .ag-detail') : modal() || null), 4000);
     await wait(250);
-    if (!ready(button) || (!hero && $('.im-top', modal())?.dataset.pid !== g.id) || (hero && !free())) { await closeSheet(); return false; }
+    if (!ready(button) || (!hero && $('.im-top', modal())?.dataset.pid !== g.id) || (hero && !loose())) { await closeSheet(); return false; }
     click(button);
     if (!await until(() => sheet('#mkP') && sheet('[data-act="mkSellGo"]'), 5000)) { await closeSheet(); return false; }
     return rankOf($('.mkm-top', modal())) === g.rank;
@@ -2481,53 +2493,57 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (locked()) return 6 * HOUR;
     await receive();
     const [used, limit] = valueOf('#panel .rkp-h .mk-slots b').split('/').map(Number);
-    let free = limit - used;
+    let room = limit - used;
     // Segurar o botão de anunciar depende da animação, que para com a guia escondida.
-    if (!(free > 0)) return HOUR;
+    if (!(room > 0)) return HOUR;
     if (!visible()) return 10 * MIN;
     const goods = (await surplus(j)).slice(0, 18), waiting = [];
     const announce = async (g, floor) => {
       const result = await offer(g, floor);
-      if (result === true) free--;
-      if (result === 'full') free = 0;
+      if (result === true) room--;
+      if (result === 'full') room = 0;
       return result;
     };
     for (const [i, g] of goods.entries()) {
-      if (free <= 0) break;
-      if (await announce(g, goods[i + free]?.value || 0) === 'later') waiting.push(g);
+      if (room <= 0) break;
+      if (await announce(g, goods[i + room]?.value || 0) === 'later') waiting.push(g);
     }
     waiting.sort((a, b) => b.value - a.value);
-    for (const g of waiting) if (free > 0) await announce(g, 0);
+    for (const g of waiting) if (room > 0) await announce(g, 0);
     return HOUR;
   }
 
   // Lê os anúncios com os filtros do próprio Mercado. "Ver mais anúncios" busca outra página no servidor.
   const cards = () => all('#panel .mk-grid .mkc[data-act="mkOpen"]');
   async function filter(key, value) {
-    const select = () => $('#panel select[data-chg="mkF"][data-k="' + key + '"]');
-    if (!select() || select().value === String(value)) return;
-    select().value = String(value);
-    select().dispatchEvent(new Event('change', { bubbles: true }));
-    await settled();
+    const select = $('#panel select[data-chg="mkF"][data-k="' + key + '"]');
+    if (!select || select.value === String(value)) return;
+    select.value = String(value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(120);
   }
   async function scan({ kind, mode, cur, rank, pages }) {
     await enter('buy');
     const extra = ['slot', 'role', 'stat', 'pot', 'lv'].some(key => $('#panel select[data-chg="mkF"][data-k="' + key + '"]')?.value);
-    if (extra || $('#panel input[data-inp="mkq"]')?.value) { click($('#panel [data-act="mkClear"]')); await settled(); }
+    if (extra || $('#panel input[data-inp="mkq"]')?.value) { click($('#panel [data-act="mkClear"]')); await free(); }
     const chip = $('#panel [data-act="mkKind"][data-v="' + kind + '"]');
     if (!chip) return [];
-    if (!chip.matches('.on')) { click(chip); await settled(); }
+    // Muda tudo de uma vez e pede uma leitura só, com a lista de agora.
+    const asked = Date.now();
+    if (!chip.matches('.on')) { click(chip); await wait(120); }
     await filter('r', rank);
     await filter('cur', cur);
     await filter('mode', mode);
     await filter('sort', kind === 'frag' ? 'pf' : mode === 'auc' ? 'end' : 'new');
+    if (ready(refresh())) click(refresh());
+    await settled(asked + 400);
     for (let i = 0; i < pages; i++) {
       const more = $('#panel [data-act="mkMore"]'), n = cards().length;
       if (!ready(more)) break;
       report('Mercado', 'Comparando ' + n + ' anúncios.');
       click(more);
       await until(() => cards().length > n || !$('#panel [data-act="mkMore"]'), 15000);
-      await settled();
+      await free();
     }
     return cards().map(parseOffer).filter(Boolean);
   }
@@ -2561,7 +2577,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       return { ...found, kind: 'hero', role: hero[1], level: Number(hero[2]), potential: Number(valueOf('.mkc-pot b', card)), base };
     }
     if (!power.SLOTS.includes(small)) return null;
-    return { ...found, ...power.parseItem({ name: found.name, slot: small, rank: found.rank, lines: linesOf($('.mkc-l', card)) }), kind: 'item' };
+    return { ...found, ...power.parseItem({ name: found.name, slot: small, rank: found.rank, lines: linesOf($('.mkc-l', card)) }), kind: 'item',
+      refine: Number(title.match(/\+(\d+)$/)?.[1]) || 0 };
   }
 
   // Cada diamante precisa render ao menos 0,5% do Poder da equipe, contando os próximos 14 dias. Abaixo
@@ -2610,7 +2627,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const before = wallet(o.cur);
     const result = await act(() => click(button()), /Compra feita|^Compra no mercado/, () => wallet(o.cur) <= before - o.price * 0.97);
     await wait(900);
-    await settled();
+    await free();
     if (!result.ok) { log.fail('buy', result.line || 'sem confirmação', { name: o.title, price: o.price, cur: o.cur, heard: result.heard }); await closeSheet(); }
     // Sem resposta clara, para por aqui: repetir poderia comprar duas vezes.
     if (!result.ok && !result.line) defer('Compra sem confirmação na tela. Confira o Histórico do Mercado.', 6 * HOUR, true);
@@ -2619,25 +2636,37 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
 
   // Com ouro sobrando, fragmento de refino costuma ser o que mais rende por diamante. O plano de refino da
   // equipe diz quanto o ouro de hoje e o de amanhã conseguem usar. O que passa disso não conta no preço.
-  async function fragments(j, { team, shop }, money) {
-    const have = figure(valueOf('#wallet .cur.frag')) || 0, plan = power.refinePlan(team, shop.kits, money.gold * 2);
-    if (!j.options.refine || money.dia < 1 || !(plan.reduce((sum, step) => sum + step.frags, 0) > have + 100)) return null;
-    const now = power.refineGain(plan, have);
-    const seen = (await scan({ kind: 'frag', cur: '', rank: '', mode: '', pages: 1 })).filter(o => o.kind === 'frag').map(o => {
-      const { gain, gold } = power.refineGain(plan, have + o.count);
-      return { ...o, gain: gain - now.gain, ratio: (gain - now.gain) / (o.price + (gold - now.gold) / GOLD) };
-    }).sort((a, b) => b.ratio - a.ratio);
-    const pick = seen.find(o => o.price <= money.dia && o.ratio >= WORTH && o.gain >= SMALL);
-    log.add('scan', { kind: 'frag', seen: seen.length, have, top: seen[0] && { name: seen[0].title, price: seen[0].price, gain: Math.round(seen[0].gain * 1e4) / 1e4 } });
-    if (!pick || !await buyOne(pick)) return null;
-    money.dia -= pick.price;
-    progress();
-    log.add('buy', { key: label(pick), price: pick.price, cur: 'dia', gain: Math.round(pick.gain * 1e4) / 1e4 });
-    note('Comprado no Mercado: ' + label(pick) + ' por ' + pick.price + ' diamantes, para usar o ouro que está sobrando.');
-    // Chegam pelo Correio e vão direto para a Forja.
-    j.due.gifts = Date.now() + 1000;
-    j.due.refine = Date.now() + 20000;
-    return pick;
+  async function fragments(j, place, money, least) {
+    const { team, shop } = place, plan = power.refinePlan(team, shop.kits, money.gold * 2), all = plan.reduce((sum, step) => sum + step.frags, 0);
+    // O saldo pode demorar a mostrar os que acabaram de ser comprados.
+    const shown = figure(valueOf('#wallet .cur.frag')) || 0;
+    place.frags ??= shown;
+    let have = Math.max(shown, place.frags), lots = null;
+    const got = [];
+    while (j.options.refine && money.dia >= 1 && all > have + 50 && got.length < 6) {
+      lots ||= await scan({ kind: 'frag', cur: '', rank: '', mode: '', pages: 1 });
+      const now = power.refineGain(plan, have);
+      const seen = lots.filter(o => o.kind === 'frag').map(o => {
+        const { gain, gold } = power.refineGain(plan, have + o.count);
+        return { ...o, gain: gain - now.gain, ratio: (gain - now.gain) / (o.price + (gold - now.gold) / GOLD) };
+      }).sort((a, b) => b.ratio - a.ratio);
+      if (!got.length) log.add('scan', { kind: 'frag', seen: seen.length, have, need: Math.round(all), top: seen[0] && { name: seen[0].title, price: seen[0].price, gain: Math.round(seen[0].gain * 1e4) / 1e4 } });
+      const pick = seen.find(o => o.price <= money.dia && o.ratio >= least && o.gain >= SMALL);
+      if (!pick) break;
+      lots = lots.filter(o => o.id !== pick.id);
+      if (!await buyOne(pick)) continue;
+      money.dia -= pick.price;
+      have += pick.count;
+      place.frags = have;
+      got.push(pick);
+      progress();
+      log.add('buy', { key: label(pick), price: pick.price, cur: 'dia', gain: Math.round(pick.gain * 1e4) / 1e4 });
+      note('Comprado no Mercado: ' + label(pick) + ' por ' + pick.price + (pick.price === 1 ? ' diamante' : ' diamantes') + ', para usar o ouro que está sobrando.');
+      // Chegam pelo Correio e vão direto para a Forja.
+      j.due.gifts = Date.now() + 1000;
+      j.due.refine = Date.now() + 20000;
+    }
+    return got;
   }
 
   async function shopping(j) {
@@ -2663,8 +2692,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (money.gold >= 100000) rounds.push({ kind: 'item', cur: 'gold', rank: Math.min(5, Math.max(3, worst + 1)), pages: 4 }, { kind: 'hero', cur: 'gold', rank: '', pages: 4 });
     const bought = [], allowed = kind => kind === 'hero' ? j.options.team : j.options.gear;
     let best = null;
-    const lot = await fragments(j, place, money);
-    if (lot) bought.push(lot);
+    // Fragmento que rende o dobro do mínimo vem antes de tudo. Os outros só com o que sobrar.
+    bought.push(...await fragments(j, place, money, WORTH * 2));
     for (const round of rounds.filter(({ kind }) => allowed(kind))) {
       const seen = await scan({ ...round, mode: 'fix' });
       const priced = o => {
@@ -2691,6 +2720,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
         list = list.map(priced).filter(o => o.gain > 0).sort((a, b) => b.ratio - a.ratio);
       }
     }
+    bought.push(...await fragments(j, place, money, WORTH));
     if (j.options.bids) await bidding(j, place, money);
     if (bought.length) return 30 * MIN;
     if (best && !j.saving) {
