@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.8.5
+// @version     2.8.6
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -3677,9 +3677,10 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       log.add('goal', { name: label(goal), price: goal.price, gain: Math.round(goal.gain * 1e4) / 1e4, missing, income: Math.round(income) });
       if (j.goal !== label(goal)) {
         j.goal = label(goal);
-        note('Juntando ouro para ' + label(goal) + ', de ' + show(goal.price) + '. Deve dar +' + (goal.gain * 100).toFixed(1).replace('.', ',') + '% de Poder. Faltam ' + show(missing) + ', perto de ' + Math.max(1, Math.round(hours)) + ' h.', true);
+        note('Juntando ouro para ' + label(goal) + ', de ' + show(goal.price) + '. Deve dar +' + (goal.gain * 100).toFixed(1).replace('.', ',') + '% de Poder. Faltam ' + short(missing) + ', perto de ' + (hours < 1 ? Math.ceil(hours * 60) + ' min.' : Math.round(hours) + ' h.'), true);
       }
-      return Math.min(3, Math.max(0.5, hours + 0.1)) * HOUR;
+      // Volta na hora em que o ouro deve dar. Em 29/12 faltavam 6 mil, dois minutos, e a visita seguinte era em meia hora.
+      return Math.min(3, Math.max(0.05, hours * 1.1 + 0.03)) * HOUR;
     }
     if (bought.length) return 30 * MIN;
     if (best && !j.saving) {
