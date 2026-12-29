@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.6
+// @version     2.7.7
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -143,10 +143,12 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
             <strong>Aventuras · grátis e cotas diárias</strong>
             <label><input id="dungeon" type="checkbox" checked>Masmorras, do nível mais alto que der</label>
             <label><input id="tower" type="checkbox" checked>Torre, andar por andar até travar</label>
-            <label><input id="gifts" type="checkbox" checked>Pegar presentes, passe e renda da Torre</label>
+            <label><input id="gifts" type="checkbox" checked>Pegar presentes, passe, renda da Torre e vaga na Hidra</label>
             <strong>Gastos</strong>
             <label><input id="refine" type="checkbox" checked>Refinar o que mais fortalece a equipe, até +6</label>
             <small>Arma, peitoral, calça e bota Lendários ou melhores. Acima de +3 pode falhar. Usa os fragmentos e até 60% do ouro do dia.</small>
+            <label><input id="abyss" type="checkbox">Trocar fragmentos da Torre e da Hidra por boosts e baús</label>
+            <small>Guarda sempre duas semanas de boosts de EXP. Deixe desligado se estiver juntando para uma skin.</small>
             <label><input id="vip" type="checkbox">Manter o VIP com diamantes</label>
             <small>Compra só quando não há VIP ativo: 90 dias por 25 diamantes ou, com menos saldo, 30 dias por 10. Nada além disso.</small>
             <strong>Mercado entre jogadores</strong>
@@ -1556,13 +1558,67 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       // A renda não acumula. Sem andar vencido, confere de novo na próxima hora.
       if (/coletado hoje/i.test(valueOf('#panel [data-act="twDaily"]'))) j.incomeDay = day();
     }
-    const hour = Number(brt({ hour: '2-digit', hourCycle: 'h23' }));
-    if ((hour === 19 || hour === 20) && j.hydraDay !== day() && $('#tabs .nv[data-tab="worldboss"]')) {
-      j.hydraDay = day();
-      note('Hidra: inscrição aberta até as 21h. Escolha um herói na aba Chefão, de preferência curandeiro.');
-    }
     if (got) { progress(); note('Recompensas grátis coletadas: ' + got + '.'); }
-    return hour === 18 ? 30 * MIN : HOUR;
+    // O jogo marca a aba com "!" enquanto a inscrição da Hidra está aberta, das 19h às 21h.
+    if (badge('worldboss') && j.hydraDay !== day()) await hydra(j);
+    return Number(brt({ hour: '2-digit', hourCycle: 'h23' })) === 18 ? 30 * MIN : HOUR;
+  }
+
+  // docs/06, 6.4: só participar já dá 5 Fragmentos da Hidra. Curandeiro pontua em Cura, Escudo e Apoio, e o
+  // herói inscrito continua jogando normalmente.
+  async function hydra(j) {
+    await go('worldboss');
+    const pick = await until(() => $('#panel [data-act="abyPick"]'), 6000);
+    if ($('#panel .aby-mine')) { j.hydraDay = day(); return; }
+    const party = all('#partyBar .pcard').filter(el => el.dataset.id), healer = party.find(el => el.title.split(' · ')[2] === 'Curandeiro') || party[0];
+    if (!ready(pick) || !healer) return;
+    report('Hidra', 'Inscrevendo um herói na luta das 21h.');
+    click(pick);
+    const choice = await until(() => $('[data-act="abyJoin"][data-h="' + healer.dataset.id + '"]', modal() || null), 5000);
+    if (!ready(choice)) {
+      const close = $('[data-act="closeModal"]', modal() || null);
+      if (ready(close)) click(close);
+      return;
+    }
+    click(choice);
+    if (!await until(() => $('#panel .aby-mine'), 30000)) defer('Inscrição na Hidra sem confirmação. Tento de novo em 10 min.', 10 * MIN, true);
+    j.hydraDay = day();
+    progress();
+    note('Hidra: ' + healer.title.split(' · ')[0] + ' está na luta de hoje, às 21h05. O prêmio chega pelo Correio.');
+  }
+
+  // Loja do Abismo: moedas da Torre e da Hidra, que só servem ali. Primeiro os boosts de EXP do dia, que rendem
+  // mais por fragmento, depois os baús de conjunto com o que passar de duas semanas de boosts.
+  const ABYSS = [{ sub: 'tw', coin: 'Fragmentos do Infinito', boost: 'ibxp', chest: 'ic', price: 10 }, { sub: 'hy', coin: 'Fragmentos da Hidra', boost: 'bxp', chest: 'hc', price: 5 }];
+  const SAVED = 42;
+  async function abyss(j) {
+    await go('abismo');
+    let boosts = 0, chests = 0;
+    for (const { sub, coin, boost, chest, price } of ABYSS) {
+      const tab = await until(() => $('#panel [data-act="abySub"][data-k="' + sub + '"]'), 5000);
+      if (!ready(tab)) continue;
+      if (!tab.matches('.primary')) { click(tab); await wait(600); }
+      const item = key => $('#panel [data-act="abyBuy"][data-k="' + key + '"]');
+      const left = () => amount(valueOf('#panel .aby-wal[title="' + coin + '"] b'));
+      if (!await until(() => left() >= 0, 8000)) continue;
+      const buy = async (key, what) => {
+        const before = left();
+        report('Loja do Abismo', 'Trocando ' + coin + ' por ' + what + '.');
+        click(item(key));
+        const done = await until(() => left() < before, 30000);
+        await wait(500);
+        const close = $('.aby-rev [data-act="closeModal"]', modal() || null);
+        if (ready(close)) { click(close); await wait(400); }
+        if (!done) defer('Loja do Abismo sem confirmação na tela. Confiro de novo em 6 h.', 6 * HOUR, true);
+        progress();
+      };
+      while (ready(item(boost)) && boosts < 6) { await buy(boost, 'boost de EXP'); boosts++; }
+      while (ready(item(chest)) && left() - price >= SAVED && chests < 6) { await buy(chest, 'um baú de conjunto'); chests++; }
+    }
+    if (chests) j.rewards.add('item');
+    if (boosts || chests) note('Loja do Abismo: ' + [boosts && boosts + ' h de boost de EXP', chests && chests + (chests === 1 ? ' baú' : ' baús') + ' de conjunto'].filter(Boolean).join(' e ') + '.');
+    // Os limites viram à meia-noite de Brasília.
+    return 24 * HOUR - (Date.now() - 3 * HOUR) % (24 * HOUR) + 5 * MIN;
   }
 
   // Perder não gasta entrada na masmorra nem na Torre (docs/04 e 06). Vale tentar um
@@ -1739,7 +1795,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     note(button === login ? 'Prêmio de login coletado.' : 'Fechei um aviso do jogo que ficou aberto.');
   }
 
-  return { builds, pets, gifts, adventure, observe, watchFight, dismiss };
+  return { builds, pets, gifts, abyss, adventure, observe, watchFight, dismiss };
 }
 // O que faz a conta crescer: quem luta, com que itens e pets, em qual fase e com que bônus.
 // Só interage pela interface. As constantes foram medidas com as fórmulas e o simulador de
@@ -2912,6 +2968,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     dungeon: { tab: 'masmorras', first: 20000, run: j => activities.adventure(j, 'dungeon') },
     gifts: { tab: 'loja', first: 30000, run: j => activities.gifts(j) },
     tower: { tab: 'torre', first: 35000, run: j => activities.adventure(j, 'tower') },
+    abyss: { tab: 'abismo', first: 40000, run: j => activities.abyss(j) },
     vip: { tab: 'loja', first: 45000, run: j => growth.vip(j) },
     refine: { tab: 'forja', first: 60000, run: j => routines.refine(j) },
     clean: { tab: 'itens', first: 75000, run: j => routines.tidy(j) },
