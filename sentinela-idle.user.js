@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.7
+// @version     2.7.8
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -138,7 +138,8 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
             <label><input id="gear" type="checkbox" checked>Equipar melhores itens após mudanças</label>
             <label><input id="pets" type="checkbox" checked>Chocar Ovos Raros e equipar os melhores pets</label>
             <strong>Campanha</strong>
-            <label><input id="farm" type="checkbox" checked>Repetir o chefe que mais rende quando travar</label>
+            <label><input id="farm" type="checkbox" checked>Repetir o chefe que mais rende e avançar na hora certa</label>
+            <small>Segura a fronteira enquanto ir mais longe cortaria a EXP. A equipe cresce mais rápido e avança mais depois.</small>
             <label><input id="boosts" type="checkbox" checked>Usar os boosts guardados, 1 hora por vez</label>
             <strong>Aventuras · grátis e cotas diárias</strong>
             <label><input id="dungeon" type="checkbox" checked>Masmorras, do nível mais alto que der</label>
@@ -537,8 +538,9 @@ function createPower() {
   // Distribui as peças para a equipe somar o máximo de Poder. O botão do jogo soma ganhos em %, e por
   // isso já deu a melhor arma ao tanque. Aqui 1% do herói mais forte vale mais que 1% do mais fraco.
   // O bônus de EXP vale só pelo maior anel da equipe, até 30%. Conta como Poder futuro: cada 1% de EXP vira
-  // perto de 2% de Poder em 14 dias (expWorth).
-  const XP_CAP = 0.3, FEW = 6, RING = 'Acessório', ahead = exp => (1 + exp) ** 2;
+  // perto de 2% de Poder em 14 dias (expWorth). Poder a mais hoje também traz um pouco mais de EXP (perto de
+  // 0,2% por 1%), então, na comparação com ele, o bônus de EXP vale 1,5.
+  const XP_CAP = 0.3, FEW = 6, RING = 'Acessório', ahead = exp => (1 + exp) ** 1.5;
   const expBonus = item => Math.min(XP_CAP, item?.mods.xpGain || 0);
   function workshop(heroes, items) {
     const fixed = item => item.pinned && heroes.some(h => h.id === item.owner);
@@ -720,7 +722,7 @@ function createPower() {
   }
   // Ganho de um pet a mais: o melhor dos cinco lugares, contando a EXP que a equipe ganha ou perde.
   function kennel(heroes, kits, pets, rate) {
-    const ring = Math.max(0, ...kits.map(kit => expBonus(kit[RING]))), worth = expWorth(heroes, kits, rate);
+    const ring = Math.max(0, ...kits.map(kit => expBonus(kit[RING]))), raw = expWorth(heroes, kits, rate), worth = raw / (1 + 0.2 * raw);
     const wear = (i, pet) => powerOf({ ...heroes[i], pet }, Object.values(kits[i]).filter(Boolean));
     const best = list => Math.max(0, ...list.map(pet => pet?.teamExp || 0));
     const place = pet => {
@@ -2132,10 +2134,19 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     j.due.team = Math.min(j.due.team, Math.max(Date.now(), (j.teamAt || 0) + (reward && rankOf(reward) < 3 ? 30 : 5) * MIN));
   }
 
-  // Bater na fronteira rende metade da EXP. O melhor é repetir o chefe mais avançado que pede até 80% do
-  // Poder: 40 vezes a EXP de um monstro, baús raros, fragmentos e Ovos Raros. Pedindo mais que isso, uma
-  // equipe com novatos perde, e sem "Avançar sozinho" o jogo repete a mesma derrota sem parar.
-  const FIT = 0.8, STRETCH = 1.2;
+  // Repetir um chefe rende de 30% a 60% mais EXP que as outras fases. Qual deles, medido no simulador do jogo
+  // com equipes de 50 mil a 38 milhões de Poder: a EXP da luta cresce em linha reta com o mundo, e a luta dura
+  // 22 s mais um tanto que depende de quanto o chefe pede do Poder da equipe. Pedindo mais de 80%, uma equipe
+  // com novatos perde, e sem "Avançar sozinho" o jogo repete a mesma derrota sem parar.
+  const FIT = 0.8, STRETCH = 1.2, WALK = 22, PACE = 75;
+  const lasts = (share, pace = wall?.pace || PACE) => WALK + pace * share ** 1.2;
+  // Chefe que pede ao menos 65% do Poder ainda dá Baú Dourado, Vermelho e fragmentos. A folga cobre o
+  // crescimento até a próxima conferida.
+  const LOOT = 1.4, pays = (need, strength) => strength * 1.03 <= need * 2 / 1.3;
+  // A mais de 30 fases da fronteira o jogo corta a EXP. Por isso avançar tudo o que dá deixa a conta mais lenta:
+  // em 14 dias, segurar a fronteira até isso não custar EXP rendeu quase o dobro de EXP e 5 vezes o Poder.
+  const faded = far => far <= 30 ? 1 : Math.max(0.3, 1 - 0.7 * (far - 30) / 120);
+  const GO = 0.98, HALT = 0.955;
   // As equipes costumam vencer a fronteira com uns 60% do Poder pedido. Abaixo de 50%, nem vale tentar.
   const REACH = 0.6, HOPELESS = 0.5;
   // Fronteira que já venceu esta equipe ganha uma luta só de teste, que leva cerca de um minuto.
@@ -2148,6 +2159,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   }
   const autoBox = () => $('#panel input[data-chg="auto"]');
   const repeating = () => !!wall && autoBox()?.checked === false;
+  const stageOf = front => (Number(all('#panel .m2-dt:not(.locked)').pop()?.dataset.v || 0) * 20 + Number(front.match(/^M(\d+)/)[1]) - 1) * 10 +
+    Number(front.match(/-F(\d+)/)[1]) - 1;
   const worldName = world => 'Mundo ' + (world % 20 + 1);
   async function setAuto(on) {
     const box = autoBox();
@@ -2165,45 +2178,72 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!isle.matches('.on')) { click(isle); await wait(450); }
     return $('#panel .m2-node.boss.done[data-s="' + (world * 10 + 9) + '"]');
   }
-  async function bestBoss(front, strength) {
-    const tier = Number(all('#panel .m2-dt:not(.locked)').pop()?.dataset.v || 0);
-    const top = tier * 20 + Number(front.match(/^M(\d+)/)[1]) - 1;
-    // Chefe que já derrotou esta equipe só volta a ser opção com 10% mais Poder.
-    const limit = wall?.limit && strength < wall.limit.power * 1.1 ? wall.limit.world : top;
-    let harder = null;
-    for (let world = Math.min(top, limit) - 1; world >= Math.max(0, top - 9); world--) {
-      const boss = await bossOf(world);
-      const need = ready(boss) ? amount(valueOf('small', boss)) : NaN;
-      // Chefe fácil demais não dá baú. Um pouco acima do ideal compensa, e as derrotas são conferidas.
-      if (need <= strength * FIT) return $('.m2-bc:not(.off)', boss) || harder === null ? world : harder;
-      if (need <= strength * STRETCH) harder = world;
+  // Quanto cada chefe pede não muda. Lê uma vez por sessão.
+  const needs = {};
+  async function bosses(stage) {
+    const top = Math.floor(stage / 10), list = [];
+    let moved = false;
+    for (let world = top - 1; world >= Math.max(0, top - 13); world--) {
+      if (!(needs[world] > 0)) {
+        const boss = await bossOf(world);
+        needs[world] = ready(boss) ? amount(valueOf('small', boss)) : NaN;
+        moved = true;
+      }
+      if (needs[world] > 0) list.push({ world, need: needs[world] });
     }
-    return harder;
+    // Deixa o mapa no mundo em que a equipe está.
+    if (moved && wall?.world >= 0) await bossOf(wall.world);
+    return list;
+  }
+  const yieldOf = ({ world, need }, strength, stage) => (world + 2.3) / lasts(need / strength) * faded(stage - world * 10 - 9) * (pays(need, strength) ? LOOT : 1);
+  const richest = (list, strength, stage) => list.reduce((best, boss) => {
+    const value = yieldOf(boss, strength, stage);
+    return best?.value >= value ? best : { ...boss, value };
+  }, null);
+  // Chefe que já derrotou esta equipe só volta a ser opção com 10% mais Poder.
+  const beatable = (list, strength) => list.filter(b => b.need <= strength * FIT &&
+    !(wall?.limit && b.world >= wall.limit.world && strength < wall.limit.power * 1.1));
+  async function bestBoss(stage, strength) {
+    const list = await bosses(stage), best = richest(beatable(list, strength), strength, stage);
+    return best || list.filter(b => b.need <= strength * STRETCH).pop() || null;
+  }
+  // Parte da EXP que sobraria com a fronteira um mundo à frente, contra o melhor chefe sem corte nenhum.
+  async function keeps(stage, strength) {
+    const list = beatable(await bosses(stage), strength);
+    return list.length ? richest(list, strength, stage + 10).value / richest(list, strength, 0).value : 1;
   }
   // O próprio jogo conta vitórias e derrotas de cada fase: Relatório > Rendimento por fase.
   async function tally() {
     const open = $('[data-act="repOpen"]');
     if (!ready(open)) return null;
     click(open);
-    const view = await until(() => $('[data-act="repView"][data-v="1"]', modal() || null), 4000);
-    if (view && !view.matches('.on')) { click(view); await wait(400); }
+    // Cada aba redesenha a janela, então o botão é procurado de novo.
+    const tab = v => $('[data-act="repView"][data-v="' + v + '"]', modal() || null);
+    const show = async v => { if (ready(tab(v)) && !tab(v).matches('.on')) { click(tab(v)); await wait(400); } };
+    const view = await until(() => tab(1), 4000);
+    // A lista das últimas lutas mostra quanto cada uma durou.
+    await show(0);
+    const label = 'M' + (wall?.world % 20 + 1) + '-F10';
+    const times = all('[data-act="repSel"][title="Vitória"]', modal() || document).filter(el => text(el).startsWith(label))
+      .map(el => valueOf('small', el)).map(time => (Number(time.match(/(\d+)\s*min/)?.[1]) || 0) * 60 + (Number(time.match(/(\d+)\s*s/)?.[1]) || 0)).filter(Boolean);
+    await show(1);
     const line = valueOf('.rd-r.on .rd-h small', modal() || null);
     const count = word => Number(line.match(new RegExp('(\\d+) ' + word))?.[1] || 0);
     const close = $('.mclose[data-act="closeModal"]', modal() || null);
     if (ready(close)) { click(close); await wait(300); }
-    return view && { wins: count('vitória'), losses: count('derrota') };
+    return view && { wins: count('vitória'), losses: count('derrota'), time: times.length > 2 ? sum(times) / times.length : 0 };
   }
-  async function settle(j, front, strength, need) {
-    const world = await bestBoss(front, strength);
-    if (world === null) {
+  async function settle(j, front, strength, need, held) {
+    const best = await bestBoss(stageOf(front), strength), world = best?.world;
+    if (!best) {
       await setAuto(true);
       j.front = { text: front, since: Date.now() };
       note('Campanha travada em ' + front + ', sem um chefe ao alcance para repetir. Sigo tentando avançar.');
       return HOUR;
     }
     const known = wall?.front === front ? wall : null, again = repeating() && known;
-    const next = { front, need, limit: wall?.limit, at: strength, world, since: again ? known.since : Date.now(),
-      power: again ? known.power : Math.max(strength, known?.power || 0) };
+    const next = { front, need, limit: wall?.limit, pace: wall?.pace, used: wall?.pace, loot: pays(best.need, strength), at: strength, world,
+      since: again ? known.since : Date.now(), power: again ? known.power : Math.max(strength, known?.power || 0) };
     if (again && known.world === world) { setWall(next); return 5 * MIN; }
     const before = valueOf('.xpm b');
     await setAuto(false);
@@ -2212,7 +2252,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     click(target);
     setWall(next);
     j.due.boosts = Date.now();
-    note('Campanha travada em ' + front + '. Repetindo o chefe do ' + worldName(world) + ', que dá mais EXP, baús e fragmentos.');
+    note((held ? 'Fronteira segurada em ' + front + ': ir mais longe agora cortaria a EXP. ' : 'Campanha travada em ' + front + '. ') +
+      'Repetindo o chefe do ' + worldName(world) + ', que dá mais EXP' + (next.loot ? ', baús e fragmentos.' : '.'));
     await wait(900);
     j.trial = { world, before, since: Date.now(), ...await tally() };
     return TRIAL;
@@ -2230,26 +2271,28 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const need = amount(valueOf('#panel .m2-node.front small')) || known?.need || 0;
     const chance = strength >= need * HOPELESS;
     // O último chefe que venceu esta equipe diz quanto Poder ela precisa por ponto recomendado.
-    const { limit } = wall || {}, bar = limit?.need ? need / limit.need * limit.power * GROWTH : 0;
+    const { limit } = wall || {}, bar = limit?.need ? need / limit.need * limit.power * GROWTH : 0, stage = stageOf(front);
     const ripe = !known || strength >= Math.max(known.power * GROWTH, need * REACH, bar) || (chance && Date.now() - known.since >= RETRY);
     if (auto) {
       if (j.front?.text !== front) j.front = { text: front, since: Date.now() };
       // Fronteira fora de alcance, ou que venceu esta equipe há pouco, não precisa de outra espera.
-      if (chance && Date.now() - j.front.since < (known ? QUICK : STUCK) && !(first && !ripe)) return known ? QUICK : 2 * MIN;
-      return settle(j, front, strength, need);
+      const held = await keeps(stage, strength) < HALT;
+      if (!held && chance && Date.now() - j.front.since < (known ? QUICK : STUCK) && !(first && !ripe)) return known ? QUICK : 2 * MIN;
+      return settle(j, front, strength, need, held);
     }
-    if (ripe) {
+    const held = await keeps(stage, strength) < GO;
+    if (ripe && !held) {
       await setAuto(true);
       const advance = $('#panel [data-act="goFront"]');
       if (ready(advance)) click(advance);
-      setWall({ front, need, limit: wall.limit, power: known?.power || 0, since: Date.now() });
+      setWall({ front, need, limit: wall.limit, pace: wall.pace, power: known?.power || 0, since: Date.now() });
       j.front = { text: front, since: Date.now() };
       note('Campanha: de volta à fronteira ' + front + ' para tentar avançar.');
       return QUICK * 1.05;
     }
     j.front ||= { text: front, since: Date.now() };
-    // O melhor chefe muda junto com o Poder da equipe.
-    if (!(Math.abs(strength / wall.at - 1) < 0.08) || $('#panel .m2-node.boss.here .m2-bc.off')) return settle(j, front, strength, need);
+    // O melhor chefe muda junto com o Poder da equipe e com o ritmo das lutas.
+    if (!(Math.abs(strength / wall.at - 1) < 0.04) || Math.abs((wall.pace || PACE) / (wall.used || PACE) - 1) > 0.15) return settle(j, front, strength, need, held);
     if (j.trial?.world !== wall.world || j.trial.wins === undefined) {
       j.trial = { world: wall.world, since: Date.now(), ...await tally() };
       return TRIAL;
@@ -2258,13 +2301,17 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const result = await tally();
     if (!result) return 30 * MIN;
     const wins = result.wins - j.trial.wins, losses = result.losses - j.trial.losses, rate = valueOf('.xpm b');
-    log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow') });
+    log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow'), time: Math.round(result.time), pace: Math.round(wall.pace || PACE), held });
+    if (result.time && needs[wall.world] > 0) {
+      const pace = Math.min(150, Math.max(40, (result.time - WALK) / (needs[wall.world] / strength) ** 1.2));
+      setWall({ ...wall, pace: wall.pace ? (wall.pace + pace) / 2 : pace });
+    }
     if (wins + losses < 2) return TRIAL;
     // Um mundo abaixo rende só uns 3% menos. Perder uma luta em cinco custa 25%, então qualquer sinal de derrota já desce.
     if (losses && wins < losses * 20) {
       note('O chefe do ' + worldName(wall.world) + ' venceu ' + losses + ' de ' + (wins + losses) + ' lutas. Desço para um mais fácil.');
       setWall({ ...wall, limit: { world: wall.world, power: strength, need: amount(valueOf('#panel .m2-node.boss.here small')) || undefined } });
-      return settle(j, front, strength, need);
+      return settle(j, front, strength, need, held);
     }
     if (j.trial.before !== undefined) {
       note('Chefe do ' + worldName(wall.world) + ': ' + wins + (wins === 1 ? ' vitória, ' : ' vitórias, ') + (losses || 'nenhuma') + (losses > 1 ? ' derrotas.' : ' derrota.') +
@@ -2282,8 +2329,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     await go('jogar');
     const open = $('#pbBuffs [data-act="buffOpen"]');
     if (!ready(open) || !$('.bag', open)) return 30 * MIN;
-    // Só os chefes repetidos dão fragmentos em quantidade.
-    const wanted = Object.keys(BOOSTS).filter(key => key !== 'frag' || repeating());
+    // Só os chefes repetidos dão fragmentos em quantidade, e só os que ainda estão à altura da equipe.
+    const wanted = Object.keys(BOOSTS).filter(key => key !== 'frag' || (repeating() && wall.loot !== false));
     click(open);
     if (!await until(() => $('#modal:not(.hidden) .bm'), 4000)) defer('A janela de bônus não abriu.', 10 * MIN);
     await wait(300);
