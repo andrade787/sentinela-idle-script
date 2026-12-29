@@ -18,7 +18,7 @@ Se você já usava a Sentinela como extensão, desative a antiga em `chrome://ex
 1. Em **Jogar** ou **Baús**, abra o painel, marque o que deseja abrir e revise as opções.
 2. Clique em **Iniciar** e deixe a guia do jogo visível.
 3. Só **Parar** encerra. Se a página recarregar, a sessão volta sozinha.
-4. Nada gasta diamantes, a menos que você marque uma destas opções, que começam desligadas: **Manter o VIP com diamantes**, **Comprar o que mais fortalece a equipe por diamante** e **Dar lances**. Também começam desligadas **Receber as vendas e anunciar o que sobra** e **Vender ao jogo heróis repetidos e peças soltas**. A Sentinela usa ouro e fragmentos no refino e liga os boosts guardados. Dinheiro de verdade ela nunca usa, e nunca vende o que tem **Selo de Valor**.
+4. Nada gasta diamantes, a menos que você marque uma destas opções, que começam desligadas: **Manter o VIP com diamantes**, **Comprar o que mais fortalece a equipe por diamante** e **Dar lances**. Também começam desligadas **Receber as vendas e anunciar o que sobra**, **Trocar fragmentos da Torre e da Hidra por boosts e baús** e **Vender ao jogo heróis repetidos e peças soltas**. A Sentinela usa ouro e fragmentos no refino e liga os boosts guardados. Dinheiro de verdade ela nunca usa, e nunca vende o que tem **Selo de Valor**.
 
 ## Atualizar
 
