@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.12
+// @version     2.8.0
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -58,285 +58,658 @@ const chrome = (() => {
     runtime: { getManifest: () => ({ version }), onUpdateAvailable: { addListener: watch } }
   };
 })();
-function createPanel({ names, version, stock, available, advice, start, resume, stop, saveLog }) {
-  const host = document.createElement('div');
-  host.id = 'vi-baus';
-  host.style.cssText = 'all:initial;position:fixed;top:12px;right:12px;z-index:2147483647';
-  const ui = host.attachShadow({ mode: 'open' });
-  ui.innerHTML = `
-    <style>
-      *{box-sizing:border-box} [hidden]{display:none!important}
-      section{background:#18172a;color:#faf9ff;border:1px solid #655984;border-radius:13px;
-        font:14px/1.45 system-ui;box-shadow:0 6px 24px #06041466;overflow:hidden}
-      button,select,input{font:inherit;color:inherit;border:0;border-radius:7px;padding:8px 11px}
-      button{cursor:pointer;font-weight:700;background:#35304e}
-      button:hover{filter:brightness(1.2)} button:disabled{opacity:.6;cursor:default}
-      :focus-visible{outline:2px solid #80dfff;outline-offset:-2px}
-      #toggle{background:transparent;color:#ffd77b;width:100%;display:flex;gap:9px;align-items:center}
-      #toggle span{margin-left:auto} article{width:min(372px,94vw);padding:0 13px 10px;max-height:calc(100vh - 86px);overflow:auto;scrollbar-width:thin}
-      #list{margin:4px 0 8px;display:grid;gap:4px}
-      .row{display:grid;align-items:center;grid-template-columns:minmax(124px,1fr) 68px 30px 30px;gap:4px}
-      .row button{padding:3px 0;font-size:16px}
-      label{display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600}
-      input[type=checkbox]{margin:0;accent-color:#ffd77b;width:16px;height:16px}
-      input[type=number]{background:#0e0d1b;border:1px solid #474361;width:100%;padding:4px}
-      input::placeholder{color:#afaac5} .count{font-size:12px;color:#cec9e6}
-      .row button:disabled,input:disabled{opacity:.4}
-      #start{background:#ffd77b;color:#20172b;width:100%}
-      footer{position:sticky;bottom:0;background:#18172a;padding:7px 0 0}
-      footer small{font-size:11px;color:#ffd2bd;margin:0 0 7px}
-      small,p{display:block;color:#cec9e6;font-size:12px;margin:0 0 10px}
-      p{margin:0} #run{padding:9px 12px;display:flex;align-items:center;gap:12px}
-      b{color:#ffd77b}
-      #resume{background:#ffd77b;color:#211934}
-      #run{flex-wrap:wrap} #run p{max-width:210px}
-      .row label{white-space:nowrap;font-size:13px} .count{margin-left:auto;margin-right:4px}
-      #options{padding:8px 0;border-top:1px solid #474361;display:grid;gap:4px}
-      #options small{margin:0}
-      #options label{font-size:13px;font-weight:500}
-      #options strong{color:#ffd77b;font-size:12px}
-      #run{max-width:min(380px,94vw);gap:9px} #run>div{flex:1;min-width:130px}
-      #run b{font-size:13px} #progress,#notice{line-height:1.4}
-      #notice{color:#91e6cd;font-size:12px} #notice:empty{display:none}
-      #run button{font-size:13px;padding:7px 9px}
-      #stats{border-top:1px solid #474361;color:#cec9e6;font-size:12px;padding:7px 12px;max-width:min(380px,94vw)}
-      #priority{margin-top:5px;color:#faf9ff;line-height:1.5}
-      summary{cursor:pointer;color:#ffd77b;font-weight:600}
-      #events{padding:0 0 0 15px;margin:6px 0;max-height:30vh;overflow:auto}
-      #stop{background:#812741}
-      #log{display:flex;justify-content:space-between;width:100%;background:transparent;color:#cec9e6;font-size:12px;font-weight:500;
-        border-top:1px solid #474361;border-radius:0;padding:6px 12px;text-align:left}
-      #update{display:flex;align-items:center;gap:10px;padding:8px 12px;background:#2b2744;max-width:min(380px,94vw)}
-      #update div{flex:1} #update p{margin:0}
-      #update a{background:#ffd77b;color:#211934;font-size:13px;font-weight:700;text-decoration:none;border-radius:7px;padding:7px 9px}
-      #update a:hover{filter:brightness(1.1)}
-      @media(max-width:366px){.row{grid-template-columns:1fr 49px 26px 26px}.row label{font-size:12px}}
-    </style>
-    <section>
-      <button id="toggle" aria-expanded="false">
-        <svg width="21" height="17" viewBox="0 0 21 17" aria-hidden="true">
-          <path fill="#c97d3e" d="M1 4h2V2h15v2h2v12H1z"/>
-          <path fill="#ffd77b" d="M1 4h19v2H1zM3 2h2v14H3zm13 0h2v14h-2z"/>
-          <path fill="#482333" d="M1 8h19v2H1z"/><path fill="#ffe9a4" d="M8 7h5v5H8z"/>
-        </svg>Sentinela Idle <span>▾</span>
-      </button>
-      <div id="update" role="alert" hidden><div><b></b><p>Instale e recarregue o jogo. A sessão continua sozinha.</p></div>
-        <a target="_blank" rel="noopener">Atualizar</a></div>
-      <article hidden>
-        <div id="settings">
-          <strong>Ordem de abertura</strong>
-          <small>Use ↑ e ↓ para definir a prioridade. A fila é revista entre lotes. Sem limite, abre tudo que chegar. O símbolo M identifica baús de masmorra de qualquer cor.</small>
-          <div id="list"></div>
-          <div id="options">
-            <label><input id="continuous" type="checkbox" checked>Modo contínuo · aguardar novos baús e ovos</label>
-            <strong>Equipe</strong>
-            <label><input id="builds" type="checkbox" checked>Usar a build do jogo que mais rende em cada herói</label>
-            <label><input id="team" type="checkbox" checked>Trocar por heróis da reserva que rendem mais</label>
-            <small>Projeta 14 dias no ritmo de EXP da conta e passa itens e pet. Quem entra em nível baixo derruba o Poder por algumas horas.</small>
-            <label><input id="tiers" type="checkbox" checked>Aceitar herói de raridade menor quando ele cresce mais</label>
-            <small>Comum e Incomum gastam bem menos EXP por nível. Com EXP alta, passam um Mítico em poucos dias.</small>
-            <label><input id="amps" type="checkbox" checked>Usar Amplificadores no lugar de tanque e curandeiro</label>
-            <small>Repetindo chefe, quase ninguém se machuca. Elyon, Ellie e Seraphine fortalecem os três DPS desde o nível 1.</small>
-            <label><input id="gear" type="checkbox" checked>Equipar melhores itens após mudanças</label>
-            <label><input id="pets" type="checkbox" checked>Chocar Ovos Raros e equipar os melhores pets</label>
-            <strong>Campanha</strong>
-            <label><input id="farm" type="checkbox" checked>Repetir o chefe que mais rende e avançar na hora certa</label>
-            <small>Segura a fronteira enquanto ir mais longe cortaria a EXP. A equipe cresce mais rápido e avança mais depois.</small>
-            <label><input id="boosts" type="checkbox" checked>Usar os boosts guardados, 1 hora por vez</label>
-            <strong>Aventuras · grátis e cotas diárias</strong>
-            <label><input id="dungeon" type="checkbox" checked>Masmorras, do nível mais alto que der</label>
-            <label><input id="tower" type="checkbox" checked>Torre, andar por andar até travar</label>
-            <label><input id="gifts" type="checkbox" checked>Pegar presentes, passe, renda da Torre e vaga na Hidra</label>
-            <strong>Gastos</strong>
-            <label><input id="refine" type="checkbox" checked>Refinar o que mais fortalece a equipe, até +6</label>
-            <small>Arma, peitoral, calça e bota Lendários ou melhores. Acima de +3 pode falhar. Usa os fragmentos e até 60% do ouro do dia.</small>
-            <label><input id="abyss" type="checkbox">Trocar fragmentos da Torre e da Hidra por boosts e baús</label>
-            <small>Guarda sempre duas semanas de boosts de EXP. Deixe desligado se estiver juntando para uma skin.</small>
-            <label><input id="vip" type="checkbox">Manter o VIP com diamantes</label>
-            <small>Compra só quando não há VIP ativo: 90 dias por 25 diamantes ou, com menos saldo, 30 dias por 10. Nada além disso.</small>
-            <strong>Mercado entre jogadores</strong>
-            <label><input id="market" type="checkbox">Receber as vendas e anunciar o que sobra</label>
-            <small>Só o que não melhora nenhum dos cinco, pelo preço das vendas parecidas. Nada em uso, com cadeado ou com Selo de Valor.</small>
-            <label><input id="shop" type="checkbox">Comprar o que mais fortalece a equipe por diamante</label>
-            <small>Usa os diamantes da conta e o ouro parado, e guarda quando nenhuma oferta compensa. Nunca gasta dinheiro de verdade.</small>
-            <label><input id="bids" type="checkbox">Dar lances em leilões perto do fim</label>
-            <strong>Quando faltar espaço</strong>
-            <label><input id="forge" type="checkbox" checked>Combinar 4 comuns livres na Forja</label>
-            <label><input id="prepare" type="checkbox" checked>Abrir espaço para até 30 baús de uma vez na Forja</label>
-            <label><input id="sell" type="checkbox" checked>Vender excedentes comuns livres</label>
-            <label><input id="uncommon" type="checkbox">Incluir Incomuns nas combinações e vendas</label>
-            <label><input id="clean" type="checkbox">Vender ao jogo heróis repetidos e peças soltas até Raro</label>
-          </div>
-          <footer>
-            <small>Combinar, vender e anunciar consome itens e heróis em definitivo. A equipe salva pode mudar. Automação pode gerar punição no jogo.</small>
-            <button id="start">Iniciar</button>
-          </footer>
-        </div>
-        <p role="status"></p>
-      </article>
-      <div id="run" hidden><div><b></b><p id="progress"></p><div id="notice"></div></div>
-        <button id="resume" hidden>Continuar</button><button id="stop">Parar</button></div>
-      <button id="log" title="Baixa o histórico desta e das últimas sessões para análise">Baixar registro<span>v${version}</span></button>
-      <details id="stats" hidden><summary></summary><div id="priority"></div><div id="counts"></div><ol id="events"></ol></details>
-    </section>`;
-  document.body.append(host);
+// Números curtos, como o jogo escreve: 620K, 1,25M.
+function short(n) {
+  const step = Math.min(4, Math.floor(Math.log10(Math.max(1, n)) / 3)), value = n / 1000 ** step;
+  return String(+value.toFixed(!step || value >= 100 ? 0 : value < 10 ? 2 : 1)).replace('.', ',') + ['', 'K', 'M', 'B', 'T'][step];
+}
 
-  const get = selector => ui.querySelector(selector);
-  const toggle = get('#toggle'), article = get('article'), list = get('#list');
-  const status = get('[role=status]');
-
-  const options = [...get('#options').querySelectorAll('input')];
-  let order = Object.keys(names);
-  let selected = ['branco', 'ovo'];
-  const limits = {};
-  const prefs = chrome.storage.local.get(['order', 'selected', 'options']).then(saved => {
-    if (Array.isArray(saved.order)) {
-      order = [...new Set([...saved.order.filter(key => order.includes(key)), ...order])];
-    }
-    if (Array.isArray(saved.selected)) selected = order.filter(key => saved.selected.includes(key));
-    for (const input of options) {
-      if (typeof saved.options?.[input.id] === 'boolean') input.checked = saved.options[input.id];
+// Aparência do painel. As cores, a moldura e as fontes são as das janelas do próprio jogo: ele já
+// carrega "Jersey 10", "VN Texto" e Barlow, então o painel só precisa citar os nomes.
+// Cada letra dos desenhos é uma cor, e "." é vazio. Dois pixels da tela por ponto ficam nítidos em 100%,
+// 150% e 200% de zoom.
+function sprite(name, tint = {}) {
+  const { rows, ink, scale = 2 } = sprite.ART[name], width = rows[0].length, paths = {};
+  rows.forEach((row, y) => {
+    for (const run of row.matchAll(/([^.])\1*/g)) {
+      const n = run[0].length;
+      paths[run[1]] = (paths[run[1]] || '') + 'M' + run.index + ' ' + y + 'h' + n + 'v1h-' + n + 'z';
     }
   });
+  return '<svg class="px ' + name + '" viewBox="0 0 ' + width + ' ' + rows.length + '" width="' + width * scale + '" height="' + rows.length * scale +
+    '" shape-rendering="crispEdges" aria-hidden="true">' + Object.entries(paths).map(([c, d]) =>
+    '<path class="i' + c + '" fill="' + (tint[c] || ink[c] || 'currentColor') + '" d="' + d + '"/>').join('') + '</svg>';
+}
+sprite.ART = {
+  // O elmo da Sentinela. Os olhos (E) mudam de cor com o estado da sessão.
+  helm: { ink: { K: '#0b0716', S: '#dcd6f2', M: '#a79fc9', D: '#6a608f', G: '#ffd25a', g: '#b9791f', R: '#e2374a', r: '#8b1424', V: '#150e26' }, rows: [
+    '.....RRR.....',
+    '....RRRRr....',
+    '...KKKRKKK...',
+    '..KSSSRSMMK..',
+    '.KSSSSRSMMDK.',
+    '.KSSSSrSMMDK.',
+    'KGGGGGGGGGGgK',
+    'KSVVVVVVVVVDK',
+    'KSVEEVVVEEVDK',
+    'KSSVVVGVVVMDK',
+    '.KSSSVGVMMDK.',
+    '.KSSSVGVMMDK.',
+    '..KKSVGVMKK..',
+    '....KKKKK....'] },
+  chest: { ink: { K: '#0b0716', B: '#0b0716' }, rows: [
+    '.KKKKKKKKKKKK.',
+    'KLLLLLLLLLLLLK',
+    'KLMMMMMMMMMMDK',
+    'KMMMMMMMMMMMDK',
+    'KKKKKTTTTKKKKK',
+    'KMMMKTBBTKMMDK',
+    'KMMMKTBBTKMMDK',
+    'KMMMMKTTKMMMDK',
+    'KMMMMMMMMMMMDK',
+    'KDDDDDDDDDDDDK',
+    '.KKKKKKKKKKKK.'] },
+  egg: { ink: { K: '#0b0716' }, rows: [
+    '....KKKK....',
+    '...KLLMMK...',
+    '..KLLMMMMK..',
+    '..KLMMTTMK..',
+    '.KLMMMTTMDK.',
+    '.KLMTMMMMDK.',
+    '.KMMTTMMMDK.',
+    '.KMMMMMTMDK.',
+    '..KMMMMMDK..',
+    '...KDDDDK...',
+    '....KKKK....'] },
+  gem: { ink: { C: '#59d3ff', L: '#d6f5ff', D: '#1f86c4' }, rows: [
+    '.CCCC.',
+    'CLLCCD',
+    '.CLCD.',
+    '..CD..'] },
+  gear: { ink: {}, rows: [
+    '...XXX...',
+    '.XXXXXXX.',
+    '.XXXXXXX.',
+    'XXX...XXX',
+    'XXX...XXX',
+    'XXX...XXX',
+    '.XXXXXXX.',
+    '.XXXXXXX.',
+    '...XXX...'] },
+  close: { ink: {}, rows: [
+    'XX...XX',
+    '.XX.XX.',
+    '..XXX..',
+    '..XXX..',
+    '.XX.XX.',
+    'XX...XX'] },
+  grip: { ink: {}, rows: ['X.X', '...', 'X.X', '...', 'X.X'] }
+};
+// Claro, médio, escuro e fecho de cada baú, na ordem L, M, D, T.
+sprite.CHESTS = {
+  branco: ['#f1eef9', '#bfb8d6', '#857c9f', '#8d5a2b'],
+  azul: ['#8fd0ff', '#2f7fd6', '#1b4c8f', '#cfe0f5'],
+  dourado: ['#ffe79a', '#e8a62a', '#9a5f14', '#fff3c4'],
+  vermelho: ['#ff9a8a', '#c92b3b', '#7a1322', '#ffd25a'],
+  dungeon: ['#c7a4ff', '#7a45d1', '#452383', '#ffd25a'],
+  ovo: ['#fff7e2', '#e9d3a6', '#b08d55', '#5fbf8f'],
+  divino: ['#ffffff', '#ffe9b0', '#d99a3a', '#ff5a8a']
+};
+sprite.chest = key => {
+  const [L, M, D, T] = sprite.CHESTS[key];
+  return sprite(key === 'ovo' ? 'egg' : 'chest', { L, M, D, T });
+};
 
-  const values = () => Object.fromEntries(options.map(input => [input.id, input.checked]));
+const PANEL_STYLE = `
+  :host{--gold:#ffd25a;--edge:rgba(255,210,120,.75);--faint:rgba(255,210,120,.24);--text:#ece8e1;--soft:#b9b1d0;
+    --teal:#3ee0c4;--amber:#ffb347;--red:#ff5a64;--pit:#0b0817;
+    --title:"Jersey 10","VN Texto","Barlow Condensed",system-ui,sans-serif;--label:"VN Texto","Barlow Condensed",system-ui,sans-serif}
+  *{box-sizing:border-box;margin:0} [hidden]{display:none!important}
+  #bar,#notice,#card,#options{font:500 14px/1.4 Barlow,system-ui,"Segoe UI",sans-serif;color:var(--text);-webkit-font-smoothing:antialiased}
+  button,input,select{font:inherit;color:inherit;border:0;background:none;padding:0} button,a,select{cursor:pointer}
+  :focus{outline:0} :focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+  .px{display:block;flex:none}
+
+  /* A mesma moldura das janelas do jogo: fio dourado, faixa escura e outro fio mais fraco. */
+  #bar,#notice,#card,#options{background:radial-gradient(120% 420px at 50% 0,#241c42,#100c20 70%);border:1px solid var(--edge);border-radius:6px;
+    box-shadow:0 0 0 4px rgba(9,7,19,.92),0 0 0 5px var(--faint),0 12px 34px rgba(0,0,0,.6)}
+
+  #bar{position:fixed;display:flex;align-items:center;gap:4px;height:38px;padding:0 5px;touch-action:none;user-select:none;cursor:grab}
+  #bar.held{cursor:grabbing;box-shadow:0 0 0 4px rgba(9,7,19,.92),0 0 0 5px var(--edge),0 20px 44px rgba(0,0,0,.7)}
+  #bar.held *{cursor:grabbing}
+  #toggle{display:flex;align-items:center;gap:9px;height:100%;padding:0 6px 0 2px;cursor:inherit;border-radius:4px}
+  #title{width:128px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;font-weight:600;font-size:15px}
+  #clock{color:var(--soft);font-weight:500;font-size:13px;margin-left:7px}
+  [data-state=off] #title{width:auto;padding-right:4px}
+  .tool{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;color:var(--soft)}
+  .tool:hover{color:var(--gold);background:rgba(255,210,120,.1)}
+  #stop::before{content:"";width:12px;height:12px;background:currentColor}
+  #stop:hover{color:#fff;background:linear-gradient(#d13447,#8b1424)}
+  .iE{transition:fill .25s} [data-state=on] .iE{fill:var(--teal);animation:blink 5.2s infinite steps(1)}
+  [data-state=wait] .iE{fill:var(--amber)} [data-state=alert] .iE{fill:var(--red);animation:blink 1.4s infinite steps(1)} [data-state=off] .iE{fill:#3d3459}
+  @keyframes blink{0%,96%{opacity:1}97%,100%{opacity:0}}
+
+  .cta,#update{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 12px;border-radius:4px;white-space:nowrap;text-decoration:none;
+    font:400 15px/1 var(--label);letter-spacing:.04em;text-transform:uppercase;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.7);
+    border:1px solid rgba(255,196,107,.75);background:linear-gradient(rgba(255,255,255,.14),transparent 46%),linear-gradient(#d13447,#8b1424)}
+  .cta:hover,#update:hover{filter:brightness(1.14)} .cta:active{transform:translateY(1px)}
+  #update,#resume{color:#2a1804;text-shadow:none;border-color:#fff0b8;background:linear-gradient(#ffe08a,#dc9a28)}
+
+  #notice{position:fixed;width:min(344px,calc(100vw - 20px));padding:10px 14px;font-size:14px;animation:drop .18s ease-out}
+  #notice:has(.cta){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 14px}
+  @keyframes drop{from{opacity:0;transform:translateY(-6px)}}
+
+  #card{position:fixed;inset:auto;margin:0;width:min(364px,calc(100vw - 20px));padding:0;overflow:hidden;flex-direction:column}
+  #card:popover-open{display:flex;animation:drop .16s ease-out}
+  #now{padding:12px 16px 0;color:var(--soft);font-size:13.5px}
+  #today{padding:8px 16px 12px;border-bottom:1px solid var(--faint)}
+  #today header{display:flex;align-items:baseline;gap:9px}
+  #power{font:400 34px/1.1 var(--title);color:var(--gold)} #grew{color:var(--soft);font-size:13.5px}
+  #curve{display:block;width:100%;height:58px;margin-top:4px;overflow:visible;cursor:crosshair}
+  #curve .area{fill:rgba(255,210,90,.1)} #curve .line{fill:none;stroke:var(--gold);stroke-width:2;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+  #curve .hair{stroke:var(--soft);stroke-width:1} #curve .dot{fill:var(--gold);stroke:#17112b;stroke-width:2}
+  #sums{display:flex;gap:18px;list-style:none;padding:0;margin-top:10px;font-weight:600}
+  #sums li{display:flex;align-items:center;gap:6px} #sums li:not(:has(img)){gap:4px}
+  #sums img,.ev img{width:20px;height:20px;object-fit:contain;image-rendering:pixelated}
+  #events{list-style:none;padding:6px 6px 8px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--faint) transparent;min-height:0;max-height:330px}
+  .ev summary,.ev div{display:grid;grid-template-columns:20px 1fr auto;gap:10px;align-items:start;padding:7px 10px;border-radius:4px;font-size:13.5px;line-height:1.35}
+  .ev summary{list-style:none;cursor:pointer} .ev summary::-webkit-details-marker{display:none} .ev summary:hover{background:rgba(255,210,120,.08)}
+  .ev time{color:var(--soft);font-size:12.5px;font-variant-numeric:tabular-nums} .ev p{padding:0 10px 8px 40px;color:var(--soft);font-size:13px}
+  #events:empty::before{content:"Ainda não fiz nada hoje.";display:block;padding:10px;color:var(--soft)}
+
+  #options{margin:auto;width:min(990px,calc(100vw - 28px));max-width:none;max-height:calc(100vh - 44px);padding:0;overflow:visible;user-select:none}
+  #options[open]{display:flex;flex-direction:column;animation:open .18s ease-out}
+  @keyframes open{from{opacity:0;transform:scale(.98)}}
+  #options::backdrop{background:rgba(5,3,12,.62)}
+  /* O brasão das janelas do jogo, que ele guarda em uma variável de estilo. */
+  #options::before{content:"";position:absolute;left:50%;top:-18px;width:62px;height:32px;transform:translateX(-50%);background:var(--ui-crest) center/100% 100% no-repeat;
+    image-rendering:pixelated;pointer-events:none}
+  #options>header{display:flex;align-items:baseline;gap:12px;padding:16px 26px 10px;cursor:grab;touch-action:none;user-select:none}
+  #options h2{font:400 32px/1 var(--title);color:#ffeab5;letter-spacing:.02em;text-shadow:0 2px 0 #000}
+  #log{color:var(--soft);font-size:12.5px;opacity:.75} #log:hover{opacity:1;color:var(--text)}
+  #close{margin-left:auto;align-self:center;display:grid;place-items:center;width:34px;height:34px;border-radius:4px;color:#fff;border:1px solid rgba(255,196,107,.75);background:linear-gradient(#d13447,#8b1424)}
+  #close:hover{filter:brightness(1.15)}
+  #board{display:grid;grid-template-columns:minmax(300px,1.12fr) 1fr 1fr;grid-template-rows:auto 1fr;gap:0 26px;padding:6px 26px 22px;overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:var(--faint) transparent}
+  #board>div:first-child{grid-row:1/3}
+  fieldset{border:0;padding:0;min-width:0} fieldset+fieldset{margin-top:14px}
+  legend{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0;font:400 23px/1 var(--title);color:var(--gold);letter-spacing:.01em}
+  legend img{width:24px;height:24px;object-fit:contain;image-rendering:pixelated}
+  legend::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--faint),transparent)}
+
+  .opt{position:relative;display:flex;align-items:center;gap:10px;min-height:34px;padding:0 8px;border-radius:4px;cursor:pointer}
+  .opt:hover,.opt:focus-within{background:rgba(255,210,120,.08)}
+  .opt.off{opacity:.42;cursor:default} .opt .gem{margin-left:-3px} .opt.sub{padding-left:38px}
+  input[type=checkbox]{appearance:none;flex:none;width:20px;height:20px;border:2px solid #8a5a1c;border-radius:2px;background:#101119;box-shadow:0 0 0 1px #000;cursor:inherit}
+  input[type=checkbox]:checked{border-color:#e0a63c;background:#101119 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 6' shape-rendering='crispEdges'%3E%3Cpath fill='%233ee0c4' d='M7 0h1v2h-1v1h-1v1h-1v1h-1v1h-2v-1h-1v-1h-1v-2h1v1h1v1h2v-1h1v-1h1v-1h1z'/%3E%3C/svg%3E") center/14px 11px no-repeat}
+  /* Ação de uma vez só no meio das opções: contorno dourado, para não competir com o Iniciar. */
+  .now{gap:10px;margin-top:6px;cursor:default} .now:hover,.now:focus-within{background:none} .now label{color:var(--soft)}
+  .now button{height:29px;padding:0 14px;border:1px solid var(--edge);border-radius:4px;font:400 15px/1 var(--label);letter-spacing:.04em;text-transform:uppercase;color:var(--gold);background:rgba(255,210,120,.07)}
+  .now button:hover{color:#fff2c9;background:rgba(255,210,120,.2)} .now button:active{transform:translateY(1px)}
+  select{height:29px;margin-left:4px;padding:0 6px;border:1px solid var(--faint);border-radius:3px;background:var(--pit);color:var(--text);color-scheme:dark}
+  .row label{display:flex;align-items:center;gap:9px;flex:1;min-width:0;white-space:nowrap;cursor:pointer} .row .chest,.row .egg{width:28px}
+  .row b{margin-left:auto;color:var(--soft);font-weight:600;font-variant-numeric:tabular-nums} .row b.some{color:var(--gold)}
+  .row input[type=number]{width:54px;height:26px;padding:0 6px;text-align:center;border-radius:3px;border:1px solid transparent;color:var(--text);font-size:13.5px;appearance:textfield}
+  .row input[type=number]::-webkit-inner-spin-button{display:none} .row input::placeholder{color:var(--soft)}
+  .row:hover input[type=number]:enabled,.row input[type=number]:focus,.row input[type=number]:not(:placeholder-shown){border-color:var(--faint);background:var(--pit)}
+  .row input[type=number]:disabled{visibility:hidden}
+  /* A alça mora na margem, fora da coluna, para as caixas ficarem alinhadas com as das outras seções. */
+  .row{margin-left:-14px;padding-left:0;cursor:grab} .row label{cursor:inherit}
+  button.grip{display:grid;place-items:center start;width:18px;height:34px;margin-right:-6px;padding-left:4px;color:var(--soft);opacity:.5;cursor:inherit;touch-action:none}
+  .row:hover button.grip,button.grip:focus-visible{opacity:1;color:var(--gold)}
+  .sorting .row:not(.held){transition:translate .14s} .row.held{z-index:1;cursor:grabbing;background:#2b2250;box-shadow:0 0 0 1px var(--edge),0 10px 22px rgba(0,0,0,.55)}
+
+  #go{grid-column:3;place-self:end;height:46px;min-width:176px;padding:0 28px;font-size:19px}
+  #tip{position:absolute;z-index:2;max-width:310px;padding:9px 13px;border:1px solid var(--faint);border-radius:4px;background:#0b0817;box-shadow:0 8px 24px rgba(0,0,0,.6);
+    color:var(--text);font-size:13.5px;line-height:1.4;text-wrap:pretty;pointer-events:none}
+
+  @media(max-width:900px){#board{grid-template-columns:1fr 1fr}#board>div:first-child{grid-row:1/4}#board>div:nth-child(3){grid-column:2;margin-top:14px}#go{grid-column:2}}
+  @media(max-width:640px){#board{grid-template-columns:1fr;padding:4px 14px 14px;gap:14px 0}#board>div:first-child{grid-row:auto}#board>div:nth-child(3){grid-column:1;margin-top:0}
+    #options>header{padding:14px 18px 8px}#go{grid-column:1;width:100%;position:sticky;bottom:0}.opt{min-height:40px}}
+  @media(prefers-reduced-motion:reduce){*,::backdrop{animation:none!important;transition:none!important}}
+`;
+// O que aparece na tela: a plaquinha, sempre; o diário, ao clicar nela; e a janela de opções.
+// Nada de texto parado: a explicação de cada opção só aparece com o mouse em cima dela.
+function createPanel({ names, tasks, version, stock, enter, today, start, fuse, change, resume, stop, saveLog }) {
+  // Três colunas de grupos: título, aba do jogo que empresta o ícone e opções (id, rótulo, ligada de
+  // fábrica, explicação e marca: "gem" gasta diamantes, "sub" depende da opção de cima, "now" é um botão).
+  const COLUMNS = [[
+    ['Baús', 'baus', [
+      ['continuous', 'Esperar novos baús e ovos', 1, 'Fico de guarda e abro tudo o que chegar. Desligado, abro só o que já existe e paro.']]],
+    ['Espaço', 'itens', [
+      ['forge', 'Combinar comuns na Forja', 1, 'Quando falta vaga, junto 4 itens, heróis ou pets comuns. Não toco no que está em uso, refinado, com cadeado ou com Selo de Valor.'],
+      ['prepare', 'Abrir espaço para 30 baús', 1, 'Na Forja, abro vaga para até 30 baús de uma vez, em vez de parar a cada lote.', 'sub'],
+      ['sell', 'Vender comuns que sobram', 1, 'Quando falta vaga, vendo ao jogo os comuns livres que não servem para combinar.'],
+      ['uncommon', 'Incluir Incomuns', 0, 'Os Incomuns livres também entram nas combinações e nas vendas.', 'sub'],
+      ['clean', 'Vender repetidos até Raro', 0, 'De hora em hora, vendo ao jogo heróis repetidos e peças soltas até Raro. Os que ainda servem para a equipe ficam.'],
+      ['fuse', 'Forjar agora', 0, 'Só a Forja, na hora: junto de 4 em 4 os itens, heróis e pets livres até essa raridade. Não toco no que está em uso, refinado ou com cadeado, e guardo o melhor de cada peça e herói.', 'now']]]
+  ], [
+    ['Heróis', 'agentes', [
+      ['team', 'Trocar por quem rende mais', 1, 'Tier maior entra primeiro. No mesmo tier, quem deve render mais em 14 dias. Itens e pet vão junto. Quem chega em nível baixo derruba o Poder por algumas horas.'],
+      ['lower', 'Aceitar raridade menor', 0, 'Comum e Incomum gastam bem menos EXP por nível: rendem mais no primeiro mês e perdem depois. Desligado, o tier maior entra sempre.'],
+      ['helpers', 'Usar Amplificadores', 1, 'Elyon, Ellie e Seraphine no lugar de tanque e curandeiro, mesmo de tier menor. Fortalecem os três DPS, e repetindo chefe quase ninguém se machuca.'],
+      ['builds', 'Aplicar a melhor build', 1, 'Uso a build pronta do jogo que mais rende em cada herói. Se você montou a sua, não mexo.'],
+      ['gear', 'Equipar os melhores itens', 1, 'Depois de cada mudança, distribuo as peças do jeito que dá mais Poder à equipe inteira. Item fixado fica onde está.'],
+      ['pets', 'Chocar ovos e equipar pets', 1, 'Choco os Ovos Raros e coloco os melhores pets em quem está na equipe.']]],
+    ['Mercado', 'mercado', [
+      ['market', 'Vender o que sobra', 0, 'Recebo as vendas e anuncio o que não melhora nenhum dos cinco, pelo preço de vendas parecidas. Nada em uso, com cadeado ou com Selo de Valor.'],
+      ['shop', 'Comprar melhorias', 0, 'Uso os diamantes da conta e o ouro parado no que mais fortalece a equipe. Se nada compensa, guardo. Nunca gasto dinheiro de verdade.', 'gem'],
+      ['bids', 'Dar lances em leilões', 0, 'Entro perto do fim, com o lance mínimo, e só vou até o valor que compensa.', 'gem sub']]]
+  ], [
+    ['Aventura', 'jogar', [
+      ['farm', 'Avançar a campanha', 1, 'Avanço enquanto a equipe vence e isso quase não corta a EXP. Depois repito o chefe que mais rende até ela crescer. Se você clicar na fronteira, sigo dali até travar.'],
+      ['boosts', 'Usar boosts e chaves guardados', 1, 'Ligo 1 hora por vez, para nada ser gasto com o jogo fechado. A Chave do Portal aumenta a chance de aparecer um Baú Divino.'],
+      ['dungeon', 'Masmorras', 1, 'Uso as entradas grátis do dia, no nível mais alto que der.'],
+      ['tower', 'Torre', 1, 'Subo andar por andar até travar. Volto quando o Poder crescer 5%.'],
+      ['gifts', 'Pegar prêmios grátis', 1, 'Presentes, passe, Correio, renda da Torre e a vaga na Hidra.']]],
+    ['Gastos', 'forja', [
+      ['refine', 'Refinar peças até +6', 1, 'Arma, peitoral, calça e bota que mais fortalecem a equipe, com os fragmentos e até 60% do ouro do dia. Acima de +3 pode falhar.'],
+      ['abyss', 'Trocar na Loja do Abismo', 0, 'Troco fragmentos da Torre e da Hidra por boosts de EXP e baús. Deixe desligado se estiver juntando para uma skin.'],
+      ['vip', 'Manter o VIP', 0, 'Só compro sem VIP ativo: 90 dias por 25 diamantes ou, com menos saldo, 30 dias por 10.', 'gem']]]
+  ]];
+  const QUEUE = 'Abro de cima para baixo e revejo a fila a cada lote. Segure e arraste para mudar a ordem. O número põe um limite.';
+  const MARKED = { dungeon: ' São os baús com o símbolo M, de qualquer cor.', divino: ' Este vem de vencer um Portal Divino e costuma dar Lendário ou Mítico.' };
+  const option = ([id, label, on, help, marks = '']) => marks === 'now' ? `<div class="opt now" data-help="${help}"><button id="${id}">${label}</button>
+    <label>até <select id="upto">${['Comum', 'Incomum', 'Raro', 'Épico'].map((name, r) => `<option value="${r}"${r === 1 ? ' selected' : ''}>${name}</option>`).join('')}</select></label></div>` :
+    `<label class="opt ${marks}" data-help="${help}"><input id="${id}" type="checkbox" aria-description="${help}"${on ? ' checked' : ''}>
+    ${label}${marks.includes('gem') ? '<span title="Gasta diamantes">' + sprite('gem') + '</span>' : ''}</label>`;
+  const group = ([title, tab, list]) => `<fieldset><legend><span data-tab="${tab}"></span>${title}</legend>${tab === 'baus' ? '<div id="list"></div>' : ''}${list.map(option).join('')}</fieldset>`;
+
+  const host = document.createElement('div');
+  host.id = 'vi-baus';
+  host.style.cssText = 'all:initial;position:fixed;top:0;left:0;z-index:2147483647';
+  const ui = host.attachShadow({ mode: 'open' });
+  ui.innerHTML = `<style>${PANEL_STYLE}</style>
+    <div id="bar" data-state="off">
+      <button id="toggle" popovertarget="card" title="Ver o que eu fiz. Segure e arraste para mover.">${sprite('helm')}<span id="title"><span id="label">Sentinela</span><span id="clock"></span></span></button>
+      <a id="update" target="_blank" rel="noopener" hidden>Atualizar</a>
+      <button id="prefs" class="tool" title="Opções" aria-label="Opções">${sprite('gear')}</button>
+      <button id="stop" class="tool" title="Parar" aria-label="Parar" hidden></button>
+      <button id="resume" class="cta" hidden>Continuar</button>
+      <button id="start" class="cta">Iniciar</button>
+    </div>
+    <div id="notice" role="status" hidden></div>
+    <div id="card" popover role="dialog" aria-label="O que a Sentinela fez">
+      <p id="now"></p>
+      <div id="today"><header><strong id="power"></strong><span id="grew"></span></header><svg id="curve" role="img"></svg><ul id="sums"></ul></div>
+      <ol id="events"></ol>
+    </div>
+    <dialog id="options" aria-labelledby="name" autofocus>
+      <header><h2 id="name">Sentinela</h2><button id="log" title="Baixar o registro das últimas sessões, para análise">v${version}</button>
+        <button id="close" title="Fechar" aria-label="Fechar">${sprite('close')}</button></header>
+      <div id="board">${COLUMNS.map(groups => '<div>' + groups.map(group).join('') + '</div>').join('')}
+        <button id="go" class="cta" title="Vendas e combinações não têm volta. Automação pode gerar punição no jogo.">Iniciar</button></div>
+      <p id="tip" role="tooltip" hidden></p>
+    </dialog>`;
+  document.body.append(host);
+  // Os atalhos do jogo não podem reagir ao que se digita aqui.
+  host.addEventListener('keydown', event => event.stopPropagation());
+
+  const get = selector => ui.querySelector(selector);
+  const [bar, notice, card, events, options, board, list, tip] = ['bar', 'notice', 'card', 'events', 'options', 'board', 'list', 'tip'].map(id => get('#' + id));
+  const boxes = [...board.querySelectorAll('.opt>input')];
+  const running = () => bar.dataset.state !== 'off';
+  // Os ícones são os do menu do jogo, que só aparece depois de entrar na conta.
+  function dress(root) {
+    for (const el of root.querySelectorAll('[data-tab]:empty')) {
+      const source = document.querySelector('#tabs .nv[data-tab="' + el.dataset.tab + '"] img')?.src;
+      if (source) el.append(Object.assign(new Image(), { src: source, alt: '' }));
+    }
+  }
+
+  // Opções e fila, guardadas de uma vez para outra.
+  // Baú que passou a existir depois entra ligado se vier ligado de fábrica.
+  const FIRST = ['branco', 'ovo', 'divino'];
+  let order = Object.keys(names), selected = FIRST, known = false, spot = null;
+  const limits = {};
+  const prefs = chrome.storage.local.get(['order', 'selected', 'options', 'spot', 'upto']).then(saved => {
+    const { order: before = [] } = saved;
+    if (Array.isArray(saved.selected)) selected = order.filter(key => (before.includes(key) ? saved.selected : FIRST).includes(key));
+    order = [...new Set([...before.filter(key => order.includes(key)), ...order])];
+    for (const input of boxes) if (typeof saved.options?.[input.id] === 'boolean') input.checked = saved.options[input.id];
+    known = !!saved.options;
+    if (saved.upto) get('#upto').value = saved.upto;
+    spot = saved.spot || null;
+    place();
+  });
+  const plan = () => {
+    const keys = order.filter(key => selected.includes(key));
+    return [keys, Object.fromEntries(keys.map(key => [key, Number(limits[key]) || Infinity])), Object.fromEntries(boxes.map(input => [input.id, input.checked]))];
+  };
   function save() {
-    chrome.storage.local.set({ order, selected, options: values() });
+    known = true;
+    const [, , values] = plan();
+    chrome.storage.local.set({ order, selected, options: values, upto: get('#upto').value });
+    // Com a sessão rodando, a mudança vale na hora.
+    if (running()) change(...plan());
   }
   function link() {
-    get('#prepare').disabled = !get('#forge').checked;
-    get('#bids').disabled = !get('#shop').checked;
+    for (const [child, parent] of [['prepare', 'forge'], ['bids', 'shop']]) {
+      get('#' + child).disabled = !get('#' + parent).checked;
+      get('#' + child).parentElement.classList.toggle('off', !get('#' + parent).checked);
+    }
   }
-  get('#options').onchange = () => { link(); save(); };
-
-  function renderList() {
-    list.replaceChildren();
-    order.forEach((key, index) => {
-      const row = document.createElement('div');
-      row.className = 'row';
-      const label = key === 'dungeon' ? 'Masmorra (M)' : names[key];
-      row.innerHTML = `
-        <label><input type="checkbox" aria-label="${label}">${label}<span class="count">×${stock(key)}</span></label>
-        <input type="number" aria-label="Limite ${label}" min="1" step="1" placeholder="Todos">
-        <button aria-label="Subir ${label}" title="Aumentar prioridade">↑</button>
-        <button aria-label="Descer ${label}" title="Diminuir prioridade">↓</button>`;
-      const [check, limit] = row.querySelectorAll('input');
+  // Cada baú é uma linha que se arrasta. Pelo teclado, as setas na alça fazem o mesmo.
+  function queueRow(key) {
+    const row = document.createElement('div'), label = key === 'dungeon' ? 'Masmorra (M)' : names[key];
+    row.className = 'opt row';
+    row.dataset.help = QUEUE + (MARKED[key] || '');
+    row.innerHTML = `<button class="grip" aria-label="Mover ${label}" title="Segure e arraste">${sprite('grip')}</button>
+      <label><input type="checkbox" aria-label="${label}">${sprite.chest(key)}${label}<b data-stock="${key}"></b></label>
+      <input type="number" aria-label="Limite ${label}" min="1" step="1" placeholder="Todos">`;
+    const [check, limit] = row.querySelectorAll('input'), grip = row.querySelector('.grip');
+    limit.oninput = () => { limits[key] = limit.value; };
+    check.onchange = () => {
+      selected = check.checked ? [...selected, key] : selected.filter(k => k !== key);
+      limit.disabled = !check.checked;
+    };
+    const move = to => {
+      if (to === order.indexOf(key) || !order[to]) return;
+      order = order.filter(k => k !== key).toSpliced(to, 0, key);
+      save();
+      renderQueue();
+    };
+    grip.onkeydown = event => {
+      const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      move(order.indexOf(key) + step);
+      grip.focus();
+    };
+    let to = 0;
+    drag(row, () => {
+      const from = to = order.indexOf(key), size = row.offsetHeight, last = order.length - 1;
+      return (dx, dy) => {
+        hint();
+        list.className = 'sorting';
+        to = within(Math.round(from + dy / size), last);
+        row.style.translate = '0 ' + Math.max(-from * size, Math.min(dy, (last - from) * size)) + 'px';
+        // Os outros abrem espaço para mostrar onde ele vai cair.
+        order.forEach((other, i) => {
+          if (other !== key) rows[other].style.translate = '0 ' + (i > from && i <= to ? -size : i < from && i >= to ? size : 0) + 'px';
+        });
+      };
+    }, () => {
+      list.className = '';
+      for (const el of list.children) el.style.translate = '';
+      move(to);
+    });
+    return row;
+  }
+  const rows = Object.fromEntries(order.map(key => [key, queueRow(key)]));
+  function renderQueue() {
+    for (const key of order) {
+      const [check, limit] = rows[key].querySelectorAll('input');
       check.checked = selected.includes(key);
       limit.disabled = !check.checked;
-      limit.value = limits[key] ?? '';
-      limit.oninput = () => { limits[key] = limit.value; };
-      check.onchange = () => {
-        selected = check.checked ? [...selected, key] : selected.filter(k => k !== key);
-        limit.disabled = !check.checked;
-        save();
-      };
-      row.querySelectorAll('button').forEach((button, i) => {
-        const dest = index + (i ? 1 : -1);
-        button.disabled = !order[dest];
-        button.onclick = () => {
-          [order[index], order[dest]] = [order[dest], order[index]];
-          save();
-          renderList();
-        };
-      });
-      list.append(row);
-    });
+    }
+    list.append(...order.map(key => rows[key]));
+    count();
   }
-
-
-  function showOptions(message = '') {
+  function count() {
+    for (const el of list.querySelectorAll('[data-stock]')) {
+      const n = stock(el.dataset.stock);
+      el.textContent = n;
+      el.classList.toggle('some', n > 0);
+    }
+  }
+  // Dica embaixo da linha, ou em cima dela quando não cabe.
+  let over = null, later = 0;
+  function hint(target, text = target?.dataset.help, wait = 350) {
+    clearTimeout(later);
+    tip.hidden = true;
+    if (text) later = setTimeout(() => {
+      Object.assign(tip, { textContent: text, hidden: false });
+      const box = options.getBoundingClientRect(), row = target.getBoundingClientRect(), below = row.bottom - box.top + 5;
+      tip.style.left = within(row.left - box.left + 6, box.width - tip.offsetWidth - 14) + 'px';
+      tip.style.top = (below + tip.offsetHeight > box.height - 8 ? row.top - box.top - tip.offsetHeight - 6 : below) + 'px';
+    }, wait);
+  }
+  function openOptions() {
     link();
-    renderList();
-    const ready = available();
-    get('#settings').hidden = !ready;
-    status.textContent = message || (ready ? '' : (advice() || 'Abra Jogar ou Baús para iniciar a fila.'));
-    status.style.marginTop = ready && message ? '10px' : '0';
-    article.hidden = false;
-    toggle.setAttribute('aria-expanded', 'true');
-    get('#toggle span').textContent = '▴';
+    renderQueue();
+    dress(options);
+    get('#go').textContent = running() ? 'Pronto' : 'Iniciar';
+    options.style.translate = '';
+    if (!options.open) options.showModal();
   }
-  function collapse() {
-    article.hidden = true;
-    toggle.setAttribute('aria-expanded', 'false');
-    get('#toggle span').textContent = '▾';
+  board.onchange = () => { link(); save(); };
+  board.onpointerover = event => {
+    const row = event.target.closest('[data-help]');
+    if (row !== over) hint(over = row);
+  };
+  board.onpointerleave = () => hint(over = null);
+  board.addEventListener('focusin', event => { if (event.target.matches(':focus-visible')) hint(event.target.closest('[data-help]')); });
+  options.onclose = () => hint(over = null);
+  // Só o fundo escuro tem a própria janela como alvo.
+  options.onpointerdown = event => { if (event.target === options) options.close(); };
+  get('#prefs').onclick = async () => { await prefs; openOptions(); };
+  get('#close').onclick = () => options.close();
+  get('#log').onclick = saveLog;
+
+  // Aviso que aparece embaixo da plaquinha e some sozinho.
+  let hush = 0;
+  function say(text, ms = 8000) {
+    clearTimeout(hush);
+    notice.textContent = text;
+    notice.hidden = !text;
+    place();
+    if (text && ms) hush = setTimeout(() => { notice.hidden = true; }, ms);
   }
-  toggle.onclick = async () => {
+  // Recado de quem tentou iniciar: com a janela aberta, sai do próprio botão.
+  const tell = (text, button = '#go') => { if (options.open) hint(get(button), text, 0); else say(text); };
+  // Aviso que já traz a opção que resolve. Fica na tela até alguém responder.
+  function offer(text, id) {
+    say(text, 0);
+    const button = Object.assign(document.createElement('button'), { className: 'cta', textContent: get('#' + id).parentElement.textContent.trim() });
+    button.onclick = event => {
+      if (!event.isTrusted) return;
+      get('#' + id).checked = true;
+      say('');
+      save();
+    };
+    notice.append(button);
+  }
+
+  let since = 0;
+  async function begin() {
     await prefs;
-    article.hidden ? showOptions() : collapse();
-  };
-  get('#start').onclick = event => {
-    if (!event.isTrusted || !available()) return;
-    for (const input of list.querySelectorAll('input[type=number]')) {
-      if (!input.reportValidity()) return;
-    }
-    const keys = order.filter(key => selected.includes(key));
-    const settings = values();
-    if (!keys.length && !settings.tower && !settings.dungeon) return showOptions('Selecione ao menos uma atividade.');
-    if (!settings.continuous && !keys.some(stock) && !settings.tower && !settings.dungeon) {
-      return showOptions('Não há estoque para a seleção.');
-    }
-    launch(keys, Object.fromEntries(keys.map(key => [key, Number(limits[key]) || Infinity])), settings);
-  };
-  function launch(keys, counts, settings) {
-    get('#priority').textContent = keys.length ? 'Prioridade · ' +
-      keys.map(key => key === 'dungeon' ? 'Masmorra (M)' : names[key]).join(' → ') : '';
-    collapse();
-    toggle.hidden = true;
-    get('#run').hidden = false;
-    get('#resume').hidden = true;
-    get('#notice').textContent = '';
-    get('#events').replaceChildren();
-    get('#stats').hidden = false;
-    start(keys, counts, settings);
+    for (const input of list.querySelectorAll('input[type=number]')) if (!input.reportValidity()) return;
+    const [keys, counts, values] = plan(), busy = tasks.some(id => values[id]);
+    if (!keys.length && !busy) return tell('Ligue ao menos um baú ou uma atividade.');
+    if (!await enter()) return tell('Entre na sua conta do jogo para eu começar.');
+    if (running()) return;
+    if (!values.continuous && !keys.some(stock) && !busy) return tell('Não há baús para abrir agora.');
+    options.close();
+    save();
+    launch(keys, counts, values);
   }
+  function wake(from = Date.now()) {
+    since = from;
+    say('');
+    mood('on');
+  }
+  function launch(keys, counts, values, from) {
+    wake(from);
+    start(keys, counts, values, since);
+  }
+  // Só a Forja: com a sessão rodando ela entra na próxima brecha, e parada ela trabalha e para sozinha.
+  get('#fuse').onclick = async event => {
+    if (!event.isTrusted) return;
+    await prefs;
+    if (!await enter()) return tell('Entre na sua conta do jogo para eu começar.', '#fuse');
+    options.close();
+    if (running()) say('Já vou para a Forja.');
+    else wake();
+    fuse(Number(get('#upto').value), plan()[2]);
+  };
+  function mood(state, why) {
+    bar.dataset.state = state;
+    get('#start').hidden = state !== 'off';
+    get('#stop').hidden = state === 'off';
+    get('#resume').hidden = state !== 'alert';
+    if (state === 'alert') say(why, 0);
+  }
+  // Na primeira vez, mostra o que ela vai fazer antes de começar.
+  get('#start').onclick = async event => {
+    if (!event.isTrusted) return;
+    await prefs;
+    known ? begin() : openOptions();
+  };
+  get('#go').onclick = event => { if (running()) options.close(); else if (event.isTrusted) begin(); };
   get('#resume').onclick = event => { if (event.isTrusted) resume(); };
   get('#stop').onclick = () => stop();
-  get('#log').onclick = saveLog;
+  get('#update').onclick = () => say('Instale na aba que abriu e recarregue o jogo. A sessão continua sozinha.', 25000);
+
+  function tick() {
+    const minutes = Math.floor((Date.now() - since) / 60000), hours = Math.floor(minutes / 60);
+    get('#clock').textContent = !running() || get('#label').textContent !== 'Rodando' || !minutes ? '' :
+      hours >= 24 ? Math.floor(hours / 24) + 'd ' + hours % 24 + 'h' : hours ? hours + 'h ' + minutes % 60 + 'min' : minutes + 'min';
+  }
+  setInterval(() => { tick(); if (card.matches(':popover-open')) draw(); }, 30000);
+
+  // A primeira frase é o que aconteceu. O resto abre com um clique.
+  const split = line => line.match(/^(.+?[.!?])\s+(?=[A-ZÀ-Ü])(.+)$/s)?.slice(1) || [line, ''];
+  function entry({ t, line, tab }) {
+    const item = document.createElement('li'), [head, more] = split(line), when = new Date(t);
+    item.className = 'ev';
+    item.dataset.message = line;
+    item.innerHTML = (more ? '<details><summary>' : '<div>') + '<span data-tab="' + (tab || 'jogar') + '"></span><span></span><time></time>' + (more ? '</summary><p></p></details>' : '</div>');
+    item.querySelector('span:last-of-type').textContent = head;
+    Object.assign(item.querySelector('time'), { textContent: when.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), title: when.toLocaleString('pt-BR') });
+    if (more) item.querySelector('p').textContent = more;
+    return item;
+  }
+  // A curva do Poder no dia. Passando o mouse, o número grande mostra o valor daquela hora.
+  async function draw() {
+    const { power, sums } = await today(), curve = get('#curve');
+    get('#today').hidden = !power.length;
+    if (!power.length) return;
+    const first = power[0], last = power.at(-1), grew = last.v - first.v, width = curve.clientWidth || 332, top = Math.max(...power.map(p => p.v));
+    const x = p => Math.round((p.t - first.t) / (last.t - first.t || 1) * (width - 6) * 10) / 10 + 1, y = p => Math.round((56 - p.v / top * 50) * 10) / 10;
+    const line = power.map((p, i) => (i ? 'L' : 'M') + x(p) + ' ' + y(p)).join('');
+    const show = p => {
+      get('#power').textContent = short(p.v);
+      get('#grew').textContent = p === last ? (grew < 0 ? '−' : '+') + short(Math.abs(grew)) + ' hoje' : 'às ' + new Date(p.t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const mark = '<circle class="dot" cx="' + x(p) + '" cy="' + y(p) + '" r="4"/>';
+      curve.querySelector('g').innerHTML = p === last ? mark : '<path class="hair" d="M' + x(p) + ' 2V56"/>' + mark;
+    };
+    curve.toggleAttribute('hidden', power.length < 3);
+    curve.setAttribute('viewBox', '0 0 ' + width + ' 58');
+    curve.setAttribute('aria-label', 'Poder da equipe hoje: de ' + short(first.v) + ' para ' + short(last.v));
+    curve.innerHTML = '<path class="area" d="' + line + 'V56H1z"/><path class="line" d="' + line + '"/><g></g>';
+    show(last);
+    curve.onpointermove = event => {
+      const at = event.clientX - curve.getBoundingClientRect().left;
+      show(power.reduce((a, b) => Math.abs(x(b) - at) < Math.abs(x(a) - at) ? b : a));
+    };
+    curve.onpointerleave = () => show(last);
+    get('#sums').replaceChildren(...sums.filter(([, n]) => n).map(([tab, n, what]) => {
+      const item = document.createElement('li');
+      item.title = what;
+      item.innerHTML = '<span data-tab="' + tab + '"></span>' + n;
+      return item;
+    }));
+    dress(card);
+  }
+  today(true).then(({ notes }) => events.append(...notes.map(entry)));
+  card.addEventListener('beforetoggle', event => {
+    if (event.newState !== 'open') return;
+    notice.hidden = notice.hidden || bar.dataset.state !== 'alert';
+    dress(card);
+    place();
+    draw();
+  });
+
+  // A plaquinha guarda o lugar como parte do espaço livre, de 0 a 1: encostada em um canto, continua nele em
+  // qualquer tamanho de janela. Sem lugar escolhido, fica ao lado do logo, onde não tampa nada do jogo.
+  const even = n => Math.round(n / 2) * 2, within = (n, max) => Math.max(0, Math.min(n, max));
+  function place() {
+    const { clientWidth: W, clientHeight: H } = document.documentElement, w = bar.offsetWidth, h = bar.offsetHeight;
+    const logo = document.querySelector('.brand')?.getBoundingClientRect();
+    const x = even(within(spot ? spot.x * (W - w) : logo?.width ? logo.right + 14 : (W - w) / 2, W - w));
+    const y = even(within(spot ? spot.y * (H - h) : 6, H - h)), below = y + h / 2 < H / 2;
+    Object.assign(bar.style, { left: x + 'px', top: y + 'px' });
+    for (const [box, wide] of [[card, 364], [notice, 344]]) {
+      Object.assign(box.style, { left: even(within(x, W - Math.min(wide, W - 20) - 10)) + 'px', top: below ? y + h + 12 + 'px' : 'auto',
+        bottom: below ? 'auto' : H - y + 12 + 'px', maxHeight: (below ? H - y - h : y) - 26 + 'px' });
+    }
+  }
+  // Segurar e arrastar. Sem sair do lugar, continua sendo um clique.
+  function drag(handle, hold, drop) {
+    handle.addEventListener('pointerdown', down => {
+      if (down.button || down.target.closest('input[type=number]')) return;
+      const move = hold();
+      let held = false;
+      const track = event => {
+        const dx = event.clientX - down.clientX, dy = event.clientY - down.clientY;
+        if (!held && Math.hypot(dx, dy) < 5) return;
+        if (!held) { held = true; handle.setPointerCapture(down.pointerId); handle.classList.add('held'); }
+        move(dx, dy);
+      };
+      const release = () => {
+        removeEventListener('pointermove', track);
+        for (const type of ['pointerup', 'pointercancel']) removeEventListener(type, release);
+        handle.classList.remove('held');
+        if (!held) return;
+        drop?.();
+        // Soltar também conta como clique para o navegador. Este não pode abrir nada.
+        const swallow = event => { event.preventDefault(); event.stopPropagation(); };
+        handle.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => handle.removeEventListener('click', swallow, true), 60);
+      };
+      addEventListener('pointermove', track);
+      for (const type of ['pointerup', 'pointercancel']) addEventListener(type, release);
+    });
+  }
+  drag(bar, () => {
+    const { left, top } = bar.getBoundingClientRect(), { clientWidth: W, clientHeight: H } = document.documentElement;
+    const room = [Math.max(1, W - bar.offsetWidth), Math.max(1, H - bar.offsetHeight)];
+    return (dx, dy) => { spot = { x: within(left + dx, room[0]) / room[0], y: within(top + dy, room[1]) / room[1] }; place(); };
+  }, () => chrome.storage.local.set({ spot }));
+  drag(options.querySelector('header'), () => {
+    const [x, y] = [0, 1].map(i => parseFloat(options.style.translate.split(' ')[i]) || 0);
+    return (dx, dy) => { options.style.translate = x + dx + 'px ' + (y + dy) + 'px'; };
+  });
+  const resized = new ResizeObserver(place);
+  for (const el of [bar, document.querySelector('.brand')]) if (el) resized.observe(el);
+  addEventListener('resize', place);
+
   return {
     host,
     // Sessão que a recarga da página interrompeu: mesma fila, com as opções salvas no painel.
-    async restore(keys, counts) {
+    async restore(keys, counts, from) {
       await prefs;
-      launch(keys, counts, values());
+      launch(keys, counts, plan()[2], from);
     },
     update(next, url) {
-      get('#update b').textContent = 'Versão ' + next + ' disponível';
-      get('#update a').href = url;
-      get('#update').hidden = false;
+      const button = get('#update'), told = !button.hidden && button.dataset.version === next;
+      Object.assign(button, { href: url, title: 'Versão ' + next + ' disponível', hidden: false });
+      button.dataset.version = next;
+      if (!told) say('Versão ' + next + ' disponível.');
     },
     message(title, text) {
-      get('#run b').textContent = title;
-      get('#progress').textContent = text;
+      get('#label').textContent = title;
+      get('#now').textContent = text;
+      tick();
+      if (options.open) count();
     },
-    note(text) {
-      get('#notice').textContent = text;
-      const events = get('#events');
-      if (events.firstChild?.dataset.message === text) return;
-      const item = document.createElement('li');
-      item.dataset.message = text;
-      item.textContent = new Date().toLocaleTimeString('pt-BR') + ' · ' + text;
-      events.prepend(item);
-      if (events.childElementCount > 12) events.lastChild.remove();
+    mood,
+    offer,
+    note(line, tab, loud) {
+      if (events.firstChild?.dataset.message === line) return;
+      events.prepend(entry({ t: Date.now(), line, tab }));
+      if (events.childElementCount > 60) events.lastChild.remove();
+      if (card.matches(':popover-open')) { dress(card); draw(); } else if (loud) say(split(line)[0]);
     },
-    stats(j) {
-      const hours = (Date.now() - j.startedAt) / 3600000;
-      const title = j.opened + ' abertos' + (hours > 0.05 ? ' (' + Math.round(j.opened / hours) + '/h)' : '') + ' · ' + j.wins + ' vitórias · ' + j.fusions + ' combinações';
-      if (get('summary').textContent !== title) get('summary').textContent = title;
-      const counts = j.keys.filter(k => j.totals[k]).map(k => names[k] + ' ' + j.totals[k]);
-      const details = [...counts, 'Vendas ' + j.sales, 'Refinos ' + j.refines].join(' · ');
-      if (get('#counts').textContent !== details) get('#counts').textContent = details;
-    },
-    paused(active) { get('#resume').hidden = !active; },
     finish(text) {
-      get('#run').hidden = true;
-      get('#stats').hidden = true;
-      toggle.hidden = false;
-      showOptions(text);
+      mood('off');
+      this.message('Sentinela', text);
+      say(text, 12000);
     }
   };
 }
-// Registro da sessão para diagnóstico. Fica no armazenamento local da extensão e só
-// sai do navegador quando alguém clica em Registro, que baixa um arquivo JSON.
+// Registro da sessão para diagnóstico e para o diário do painel. Fica no armazenamento local da extensão e
+// só sai do navegador quando alguém clica na versão, na janela de opções, que baixa um arquivo JSON.
 function createLog() {
   const SIZE = 200, KEEP = 25, FLUSH = 5000;
   const store = chrome.storage.local;
@@ -391,7 +764,7 @@ function createLog() {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
-  return { version, add, fail, touch, flush, download };
+  return { version, add, fail, touch, flush, read, download };
 }
 // A fórmula de Poder do próprio jogo (docs/03), para comparar peças, heróis e anúncios sem equipar
 // nada. Só faz contas, não toca na página. testes/poder.cjs confere contra valores do jogo real.
@@ -796,26 +1169,26 @@ function createPower() {
 // Inventário, Forja e Coleção. Só interage pela interface do jogo.
 // As regras vêm de docs/02-itens-forja.md e docs/01-herois.md.
 function createRoutines({ $, all, text, ready, click, wait, until, go, modal, report, note, defer, progress, visible }) {
-  const RARITY = ['Comum', 'Incomum'];
+  const RARITY = ['Comum', 'Incomum', 'Raro', 'Épico'];
   const id = node => node?.dataset.id;
   const safeId = value => /^\d+$/.test(value || '');
   const byId = (root, action, key) => $(root + ' [data-act="' + action + '"][data-id="' + key + '"]');
   const rarity = node => Number(node?.className.match(/\br(\d+)\b/)?.[1]);
-  const label = kind => kind === 'hero' ? 'heróis' : 'itens';
-  const capacityTab = kind => kind === 'hero' ? 'agentes' : 'itens';
+  const label = kind => ({ item: 'itens', hero: 'heróis', pet: 'pets' })[kind];
+  const capacityTab = kind => ({ item: 'itens', hero: 'agentes', pet: 'pets' })[kind];
   const normalize = value => value.trim().toLowerCase().replace(/\s+\+\d+$/, '');
   const valueOf = (selector, root) => text($(selector, root));
 
+  // Prêmio e entrega entram mesmo sem vaga (203/200). Aí a conta fica negativa.
+  const COUNT = { item: '[data-act="invTab"][data-v="inv"] small', hero: '.ag-count b', pet: '.pt-tb[data-t="pets"] i' };
   function capacity(kind) {
-    const selector = kind === 'hero' ? '.ag-count b' : '[data-act="invTab"][data-v="inv"] small';
-    const match = valueOf('#panel ' + selector).match(/^(\d+)\s*\/\s*(\d+)$/);
-    if (!match || +match[1] > +match[2] || !+match[2]) return null;
-    return +match[2] - +match[1];
+    const match = valueOf('#panel ' + COUNT[kind]).match(/^(\d+)\s*\/\s*(\d+)$/);
+    return match && +match[2] ? +match[2] - +match[1] : null;
   }
 
   // Não usa comandos em massa. Revalida a seleção antes dos dois cliques.
   async function confirmOne(button, check) {
-    if (!ready(button) || button.dataset.confirm !== '1' || button.dataset.hold ||
+    if (!ready(button) || !button.dataset.confirm || button.dataset.hold ||
         button.dataset.armed || !check()) defer('Não consegui validar a seleção. Nada foi consumido.', 60000, true);
     click(button);
     await wait(420);
@@ -852,8 +1225,6 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
       const amount = Number(valueOf('.col-own', card).match(/·\s*(\d+)$/)?.[1] || 1);
       if (name) totals.set(name, { amount });
     }
-    const counts = all('#panel .col-sum b').map(text);
-    if (counts.length === 2) note('Coleção: ' + counts.join('/') + ' heróis.');
     if (previous && previous !== 'all') {
       const restore = all('#panel [data-act="colRole"]').find(btn => btn.dataset.k === previous);
       if (ready(restore)) click(restore);
@@ -938,23 +1309,22 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     if (!btn.classList.contains('on')) { click(btn); await wait(350); }
   }
 
+  // A grade de pets da Forja usa outros nomes, e o jogo já deixa fora dela quem está com um herói e os Brilhantes.
+  const gridOf = kind => kind === 'pet' ? { pick: 'fgPetPick', fuse: 'fgPetFuse', name: 'b' } : { pick: 'fgPick', fuse: 'fgFuse', name: 'span' };
   async function forgePool(kind, candidates, r) {
+    const { pick, name } = gridOf(kind);
     await go('forja');
     await forgeTab('combinar');
     const type = $('#panel .fgp [data-act="fgKind"][data-v="' + kind + '"]');
     if (!ready(type)) defer('Tipo de combinação indisponível.');
     if (!type.matches('.on')) { click(type); await wait(350); }
     const tab = $('#panel .fg-fuse [data-act="fgR"][data-v="' + r + '"]');
-    if (!ready(tab) || valueOf('b', tab) !== RARITY[r]) defer('Raridade não identificada na Forja.');
+    if (!ready(tab) || !valueOf('b', tab).startsWith(RARITY[r])) defer('Raridade não identificada na Forja.');
     click(tab);
     await wait(350);
-    const allowed = new Map(candidates.filter(c => c.r === r).map(c => [c.id, c]));
-    const pool = [];
-    for (const el of all('#panel .fg-fuse .fg-grid .fg-ic.r' + r + '[data-act="fgPick"]')) {
-      const record = allowed.get(id(el));
-      if (record && !$('.rft,.vm-sb,em', el) && normalize(valueOf('span', el)) === record.name) pool.push(record);
-    }
-    return pool;
+    const allowed = candidates && new Map(candidates.filter(c => c.r === r).map(c => [c.id, c.name]));
+    return all('#panel .fg-fuse .fg-grid .r' + r + '[data-act="' + pick + '"]').filter(el => !$('.rft,.vm-sb,em', el))
+      .map(el => ({ r, id: id(el), name: normalize(valueOf(name, el)) })).filter(c => !allowed || allowed.get(c.id) === c.name);
   }
 
   function chooseFour(pool) {
@@ -969,42 +1339,81 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     return pool.slice(0, 4);
   }
 
+  // Junta quatro e responde se o resultado subiu de raridade.
   async function combine(j, kind, four, r) {
-    const keys = new Set(four.map(x => x.id));
+    const { pick, fuse: act, name } = gridOf(kind), keys = new Set(four.map(x => x.id));
     const valid = () => !modal() && keys.size === 4 &&
       $('#panel .fg-fuse .on[data-act="fgKind"]')?.dataset.v === kind &&
-      valueOf('#panel .fg-fuse .on[data-act="fgR"][data-v="' + r + '"] b') === RARITY[r] &&
-      all('#panel .fg-pick [data-act="fgPick"]').length === 4 &&
+      valueOf('#panel .fg-fuse .on[data-act="fgR"][data-v="' + r + '"] b').startsWith(RARITY[r]) &&
+      all('#panel .fg-pick [data-act="' + pick + '"]').length === 4 &&
       four.every(c => {
-        const chosen = byId('#panel .fg-pick', 'fgPick', c.id);
-        return chosen?.matches('.fg-ic.on.r' + r) && !$('.rft,em,.vm-sb', chosen) &&
-          normalize(valueOf('span', chosen)) === c.name &&
+        const chosen = byId('#panel .fg-pick', pick, c.id);
+        return chosen?.matches('.on.r' + r) && !$('.rft,em,.vm-sb', chosen) &&
+          normalize(valueOf(name, chosen)) === c.name &&
           (kind !== 'hero' || /^Nv 1$/.test(valueOf('.fg-rf.lv', chosen)));
       });
     for (const c of four) {
-      const tile = byId('#panel .fg-fuse .fg-grid', 'fgPick', c.id);
+      const tile = byId('#panel .fg-fuse .fg-grid', pick, c.id);
       if (!tile?.matches('.r' + r + ':not(.on)')) defer('As peças da Forja mudaram. Nada foi consumido.', 60000, true);
       click(tile);
       await wait(120);
     }
     const chance = $('#panel .fg-fuse .fgg.full') ? 'garantida' : valueOf('#panel .fg-fuse .fg-out b');
     report('Forja · ' + chance, 'Combinando 4 ' + label(kind) + ' (' + RARITY[r] + ').');
-    const button = $('#panel .fg-fuse button[data-act="fgFuse"]');
-    await confirmOne(button, valid);
-    const finished = () => $('#modal:not(.hidden) #fz.res #fzRes [data-act="closeModal"], #modal:not(.hidden) .fg-resm [data-act="closeModal"]');
-    // O resultado já saiu do servidor. "Toque para pular" encurta só a animação.
-    const scene = await until(() => finished() || $('#fz:not(.res) #fzSt', modal()), 20000);
-    if (scene?.id === 'fzSt') { await wait(200); if (scene.isConnected && !finished()) click(scene); }
-    const close = await until(finished, 26000);
-    if (!close) defer('Forja sem resultado na tela. Releio o inventário em 10 min.', 600000, true);
-    await wait(200);
-    const upgraded = !!$('#fz.up,.fg-resm.up', modal());
-    click(close);
+    const known = new Set(all('#toasts .toast'));
+    await confirmOne($('#panel .fg-fuse button[data-act="' + act + '"]'), valid);
+    let upgraded;
+    if (kind === 'pet') {
+      // A animação é a do ovo. Quem desligou as animações no jogo recebe só o aviso.
+      const told = () => all('#toasts .toast').filter(el => !known.has(el)).map(text).find(line => /^(Subiu de raridade|Não subiu)/.test(line));
+      const born = await closeEgg(told);
+      if (!born) defer('Forja sem resultado na tela. Releio os pets em 10 min.', 600000, true);
+      upgraded = /Subiu/.test(born);
+      if (upgraded) { j.petsAt = null; j.due.pets = Math.min(j.due.pets, Date.now() + 5000); }
+    } else {
+      const finished = () => $('#modal:not(.hidden) #fz.res #fzRes [data-act="closeModal"], #modal:not(.hidden) .fg-resm [data-act="closeModal"]');
+      // O resultado já saiu do servidor. "Toque para pular" encurta só a animação.
+      const scene = await until(() => finished() || $('#fz:not(.res) #fzSt', modal()), 20000);
+      if (scene?.id === 'fzSt') { await wait(200); if (scene.isConnected && !finished()) click(scene); }
+      const close = await until(finished, 26000);
+      if (!close) defer('Forja sem resultado na tela. Releio o inventário em 10 min.', 600000, true);
+      await wait(200);
+      upgraded = !!$('#fz.up,.fg-resm.up', modal());
+      click(close);
+      j.rewards.add(kind);
+    }
     j.fusions++;
     progress();
-    note('Forja de ' + label(kind) + (upgraded ? ' · subiu de raridade.' : ' · sem aumento de raridade.'));
-    j.rewards.add(kind);
     await wait(250);
+    return upgraded;
+  }
+  const tally = (n, up, kind) => 'Forja: ' + n + (n === 1 ? ' combinação' : ' combinações') + (kind ? ' de ' + label(kind) : '') + ', ' +
+    (up ? up + (up === 1 ? ' subiu' : ' subiram') : 'nenhuma subiu') + ' de raridade.';
+
+  // Espera o pet aparecer e fecha a animação, sem abrir outro ovo. Devolve o que ela mostrou, ou nada se ela
+  // sumiu sem mostrar um pet. "told" cobre quem desligou as animações no jogo.
+  async function closeEgg(told = () => '') {
+    const end = Date.now() + 35000;
+    let born = '', gone = 0;
+    while (Date.now() < end) {
+      const stage = $('.fu-stage.ph:not(.out)');
+      if (!stage) {
+        const line = born || told();
+        if (line) return line;
+        if (gone && Date.now() - gone > 4000) return '';
+        await wait(300);
+        continue;
+      }
+      gone = Date.now();
+      const close = all('.ph-again', stage).find(el => /^Fechar$/i.test(text(el)));
+      const prompt = /^toque para continuar$/i.test(valueOf('.ph-tip', stage));
+      if ($('.fu-cap .fu-cn', stage)) born = valueOf('.fu-cap', stage) || 'pet';
+      if (!born || (!close && !prompt)) { await wait(350); continue; }
+      await wait(1200);
+      if (stage.isConnected && !stage.matches('.out')) click(close || stage);
+      await wait(600);
+    }
+    return '';
   }
 
   async function sell(j, kind, candidate) {
@@ -1031,8 +1440,17 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     return true;
   }
 
+  const HIDDEN = 'Preciso da guia do jogo visível para usar a Forja.';
+  // Cheio, e nada que as opções liberem: o aviso leva a opção que resolve, e um clique nele basta (baus.js).
+  const FULL = { item: 'Inventário cheio', hero: 'Vagas de herói cheias', pet: 'Mochila de pets cheia' };
+  function stuck(kind, { forge, uncommon, clean }) {
+    const fix = !forge ? 'forge' : !uncommon ? 'uncommon' : !clean && kind !== 'pet' ? 'clean' : '';
+    defer(FULL[kind] + (forge ? ', sem ' + (uncommon ? 'Comum nem Incomum' : 'Comum') + ' livre.' : '.') + (fix ? '' : ' Abra espaço no jogo.'), 600000, false, fix);
+  }
+
+  // Combina e vende o que sobra até abrir vaga. Pets só combinam.
   async function makeSpace(j, kind, target) {
-    const { forge, sell: selling, uncommon } = j.options;
+    const { forge, uncommon } = j.options, pet = kind === 'pet', selling = j.options.sell && !pet;
     const levels = uncommon ? [0, 1] : [0];
     report('Conferindo espaço', 'Verificando ' + label(kind) + ' livres.');
     await go(capacityTab(kind));
@@ -1045,33 +1463,31 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     }
     // Só consome peças extras depois de confirmar que encheu. A folga maior
     // aproveita a mesma ida à Forja, em vez de voltar a cada dois baús.
-    const goal = start < 2 ? target : 2;
-    let free = start;
-    if (free < goal) {
+    const goal = pet || start < 2 ? target : 2;
+    let free = start, made = 0, up = 0;
+    if (free < goal && (forge || selling)) {
       // As animações da Forja param com a guia escondida.
-      if (forge && !visible()) defer('Preciso da guia do jogo visível para usar a Forja.', 30000);
-      if (!forge && !selling) defer('Libere espaço em ' + label(kind) + '. Sigo com o resto da fila.');
-      const candidates = kind === 'hero' ? await heroCandidates(levels, Math.min(60, Math.ceil((goal - free) / 3) * 4 + 4))
+      if (forge && !visible()) defer(HIDDEN, 30000);
+      const candidates = pet ? null : kind === 'hero' ? await heroCandidates(levels, Math.min(60, Math.ceil((goal - free) / 3) * 4 + 4))
         : await itemCandidates(levels);
       // Cada combinação libera três vagas. O resultado tem outro id e fica fora
       // da lista, então nunca é combinado de novo nesta limpeza.
-      const used = new Set();
-      const left = () => candidates.filter(c => !used.has(c.id));
-      const loose = [];
+      const used = new Set(), loose = [];
       for (const r of levels) {
-        while (candidates.some(c => c.r === r)) {
-          const pool = await forgePool(kind, left(), r);
+        while (!candidates || candidates.some(c => c.r === r)) {
+          const pool = await forgePool(kind, candidates?.filter(c => !used.has(c.id)), r);
           if (!forge || pool.length < 4 || free >= goal) { loose.push(...pool); break; }
           const four = chooseFour(pool);
-          await combine(j, kind, four, r);
+          up += await combine(j, kind, four, r);
           for (const c of four) used.add(c.id);
+          made++;
           free += 3;
           report('Forja', 'Cerca de ' + free + ' vagas livres · meta ' + goal);
         }
       }
       await go(capacityTab(kind));
       free = capacity(kind);
-      if (free === null || (used.size && free <= start)) defer('Espaço não confirmado em ' + label(kind) + '.', 600000, true);
+      if (free === null || (made && free <= start)) defer('Espaço não confirmado em ' + label(kind) + '.', 600000, true);
       // Venda individual só até o mínimo de duas vagas, nunca para criar folga.
       while (free < 2 && selling && loose.length) {
         const before = free;
@@ -1082,27 +1498,63 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
         j.sales++;
         progress();
       }
-      if (free < 2 && j.options.clean) {
-        await bulk(j, kind);
-        free = capacity(kind);
+    }
+    if (free < 2 && j.options.clean && !pet) {
+      await bulk(j, kind);
+      free = capacity(kind);
+    }
+    if (free < 2) stuck(kind, j.options);
+    if (free > start) note((made ? tally(made, up, kind) + ' ' : '') + 'Vagas livres de ' + label(kind) + ': ' + free + '.');
+    j.full = null;
+  }
+
+  // A pedido do jogador: junta tudo o que estiver livre até a raridade escolhida no painel. Relê a cada rodada,
+  // porque o que volta da Forja pode formar outro grupo de quatro. Sempre fica o melhor de cada peça e herói.
+  async function fuse(j) {
+    const top = j.options.fuse - 1, sum = j.fused ||= { made: 0, up: 0 }, kinds = ['item', 'hero'], rooms = [];
+    if (ready($('#tabs .nv[data-tab="pets"]'))) kinds.push('pet');
+    const spare = async (kind, r) => {
+      if (kind === 'item') await go('itens');
+      const candidates = kind === 'pet' ? null : kind === 'hero' ? await heroCandidates([r], Infinity) : await itemCandidates([r]);
+      return candidates?.length < 4 ? [] : forgePool(kind, candidates, r);
+    };
+    for (const kind of kinds) {
+      if (kind === 'pet' && (j.options.pets || j.dress)) {
+        await go('pets');
+        const best = await until(() => $('#panel [data-act="ptBest"]'), 5000);
+        if (ready(best)) { click(best); await wait(700); }
       }
-      if (free < 2) {
-        defer('Sem excedentes livres em ' + label(kind) + (uncommon ? '' : '. Marque "Incluir Incomuns" ou ligue a Venda automática') +
-          '. Pauso esses baús por 10 min.');
+      for (let r = 0; r <= top; r++) {
+        let pool = await spare(kind, r);
+        while (pool.length >= 4) {
+          if (!visible()) defer(HIDDEN, 30000);
+          const four = chooseFour(pool);
+          sum.up += await combine(j, kind, four, r);
+          sum.made++;
+          pool = pool.filter(c => !four.includes(c));
+          // A lista de pets do jogo só se atualiza quando a raridade é clicada de novo.
+          if (pool.length < 4 || kind === 'pet') pool = await spare(kind, r);
+        }
       }
     }
-    note('Espaço livre em ' + label(kind) + ': ' + free + '.');
-    j.full = null;
+    for (const kind of sum.made ? kinds : []) {
+      await go(capacityTab(kind));
+      rooms.push(Math.max(0, capacity(kind)) + ' de ' + label(kind));
+    }
+    j.done = sum.made ? tally(sum.made, sum.up) + ' Vagas livres: ' + rooms.join(', ').replace(/, ([^,]+)$/, ' e $1') + '.' :
+      'Nada para combinar até ' + RARITY[top] + ': faltam quatro livres da mesma raridade.';
+    j.options.fuse = 0;
+    j.fused = null;
+    note(j.done, true);
   }
 
   // Venda em massa do próprio jogo. Ela já poupa o que está em uso, com cadeado ou refinado, e na
   // reserva deixa a melhor cópia de cada herói. O Selo de Valor só existe de Lendário para cima.
-  const NAMES = ['Comum', 'Incomum', 'Raro', 'Épico'];
   async function bulk(j, kind, top = kind === 'hero' ? 2 : Math.min(3, j.gearFloor ?? 1)) {
     const hero = kind === 'hero';
     if (!(top >= 0) || top > 3) return;
     // Os melhores DPS de raridade menor ganham cadeado antes (evolucao.js). Sem ele, iriam junto.
-    if (hero && j.options.team && j.options.tiers && !j.queued) return;
+    if (hero && j.options.team && j.options.lower && !j.queued) return;
     await go(capacityTab(kind));
     const select = () => $('#panel select[data-chg="' + (hero ? 'dupR' : 'sellItemR') + '"]');
     const button = () => $('#panel [data-act="' + (hero ? 'recycle' : 'sellItems') + '"]');
@@ -1118,12 +1570,12 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
       (button()?.dataset.armed === '1' || Number(text(button()).match(/\d+/)?.[0]) === count);
     if (!ready(button()) || !(count > 0)) return;
     const before = capacity(kind);
-    report('Liberando espaço', 'Vendendo ' + count + (hero ? ' heróis repetidos' : ' peças') + ' até ' + NAMES[top] + '.');
+    report('Liberando espaço', 'Vendendo ' + count + (hero ? ' heróis repetidos' : ' peças') + ' até ' + RARITY[top] + '.');
     await confirmOne(button(), valid);
     if (!await until(() => capacity(kind) > before, 6000)) defer('Venda em massa sem confirmação na tela.', 600000, true);
     j.sales += count;
     progress();
-    note('Vendidos ao jogo: ' + count + (hero ? ' heróis repetidos' : ' peças soltas') + ' até ' + NAMES[top] + '.');
+    note('Vendi ao jogo ' + count + (hero ? ' heróis repetidos' : ' peças soltas') + ' até ' + RARITY[top] + '.');
   }
   // Baú que não acha vaga para. Mantém folga antes de faltar.
   const ROOM = 25;
@@ -1184,7 +1636,7 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     if (!party.length) return again;
     report('Refino', 'Conferindo as peças da equipe.');
     await go('agentes');
-    const worn = new Map();
+    const worn = new Map(), ranks = [];
     for (const { key, strength } of party) {
       const hero = byId('#panel .ag-team', 'agSel', key);
       if (!ready(hero)) continue;
@@ -1192,15 +1644,18 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
       await wait(250);
       for (const el of all('#panel .ag-detail .eqs[data-tip^="item:"]')) {
         const item = el.dataset.tip.slice(5);
+        if (id(el) === key && WORTH.includes(el.dataset.slot)) ranks.push(rarity(el));
         if (id(el) === key && safeId(item) && POINTS[rarity(el)] && WORTH.includes(el.dataset.slot)) worn.set(item, strength);
       }
     }
     if (!worn.size) return 1800000;
+    // Peça de tier menor que o comum da equipe logo será trocada: não gasta fragmento com ela.
+    const least = j.options.lower ? 4 : Math.min(5, ranks.sort((a, b) => a - b)[ranks.length >> 1]);
     await go('forja');
     await forgeTab('refino');
     const level = el => Number(valueOf('.rft', el).replace('+', '') || 0);
     const pieces = all('#panel .fg-list .fg-ic[data-act="fgSel"]').filter(el =>
-      worn.has(id(el)) && $('em', el) && POINTS[rarity(el)] && level(el) < STEPS.length
+      worn.has(id(el)) && $('em', el) && POINTS[rarity(el)] && rarity(el) >= least && level(el) < STEPS.length
     ).map(el => ({ id: id(el), level: level(el), rarity: rarity(el), strength: worn.get(id(el)) }));
     pieces.sort((a, b) => worthOf(b) - worthOf(a));
     for (const piece of pieces) {
@@ -1235,40 +1690,7 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     return 1800000;
   }
 
-  function advice() {
-    const kind = $('#panel .ag-count') ? 'hero' : 'item';
-    const free = capacity(kind);
-    if (free !== null) {
-      const rows = kind === 'hero' ? all('#panel .ag-grid .agc').filter(c => heroSafe(c)) : all('#panel .icard').filter(c => itemSafe(c));
-      return 'Espaços livres em ' + label(kind) + ': ' + free + '. Comuns visíveis para avaliar: ' + rows.length +
-        (free < 2 ? '. Antes de abrir, confira as duplicatas e as peças de conjunto.' : '. Há espaço para a próxima abertura.');
-    }
-    if ($('#panel .colsec')) {
-      const counts = all('#panel .col-sum b').map(text);
-      const missing = all('#panel .col-c.no .col-n b').map(text);
-      const extra = all('#panel .col-own:not(.no)').reduce((sum, el) =>
-        sum + Number(text(el).match(/·\s*(\d+)$/)?.[1] || 1) - 1, 0);
-      return 'Coleção: ' + counts.join('/') + '. Cópias extras no filtro atual: ' + extra + '. ' +
-        (missing.length ? 'Faltam: ' + missing.join(', ') + '.' : 'Nenhum herói faltando nesse filtro.');
-    }
-    if ($('#panel .fgp')) {
-      if ($('#panel .fg-fuse')) {
-        const n = all('#panel .fg-fuse .fg-grid .fg-ic').length;
-        return 'Peças disponíveis: ' + n + '. ' + ($('#panel .fgg.full') ? 'O jogo indica aumento de raridade garantido.' :
-          'Chance indicada: ' + valueOf('#panel .fg-out b') + '. Quatro peças iguais preservam o tipo.') +
-          ' A fila só usa comuns excedentes.';
-      }
-      if ($('#panel [data-act="fgExtract"]')) return 'Extrair destrói a peça. O Sentinela mantém essa ação manual.';
-      if ($('#panel .fg-cost .fg-p')) return 'Chance de refino: ' + valueOf('#panel .fg-cost .fg-p b') +
-        '. O automático usa arma, peitoral, calça ou bota de raridade Lendária ou melhor, equipada na equipe, até +6, começando por quem tem mais Poder.';
-      const near = all('#panel .fg-set h4').filter(h => /^(1|3|5)\/6$/.test(valueOf('small', h)))
-        .map(h => h.firstChild.textContent.trim());
-      if (near.length) return 'Falta uma peça para o próximo bônus destes conjuntos: ' + near.join(', ') + '.';
-      return 'Para liberar espaço, o Sentinela verifica primeiro os conjuntos e as cópias da Coleção.';
-    }
-    return '';
-  }
-  return { makeSpace, room, tidy, refine, budget, amount, advice, confirmOne };
+  return { makeSpace, fuse, room, tidy, refine, budget, amount, confirmOne, closeEgg, capacity };
 }
 // Lê a equipe e todas as peças, calcula a melhor distribuição (poder.js) e equipa peça por peça.
 // Só interage pela interface do jogo.
@@ -1319,7 +1741,7 @@ function createGear({ $, all, text, ready, click, wait, until, go, modal, report
         const item = el.dataset.tip?.match(/^item:(\d+)$/)?.[1];
         if (el.dataset.id === key && item) worn[el.dataset.slot] = { id: item, pinned: !!$('.pin-t.on', el) };
       }
-      team.push({ id: key, name, role, rank: rankOf(card), level: Number(level), base, worn, shown: amount(title.match(/Poder (\d[\d,]*[KMBT]?)/)?.[1] || '') });
+      team.push({ id: key, name, role, rank: rankOf(card), level: Number(level), potential: Number(title.match(/Potencial (\d+)/)?.[1]) || 0, base, worn, shown: amount(title.match(/Poder (\d[\d,]*[KMBT]?)/)?.[1] || '') });
     }
     // Quem luta em outro lugar (Torre, Arena, expedição) fica com o que veste.
     const busy = new Set(all('#panel .ag-grid .agc[data-act="agSel"]').filter(el => $('.hu-tags', el)).map(el => el.title));
@@ -1405,7 +1827,7 @@ function createGear({ $, all, text, ready, click, wait, until, go, modal, report
     await wait(300);
     const after = valueOf('#partyBar #pbPow');
     log.add('gear', { moves: done, of: moves.length, before, after, plan: Math.round(best.score / best.now * 1000) / 1000 });
-    note(done + (done === 1 ? ' peça trocada' : ' peças trocadas') + ' de lugar na equipe' + (before && after && before !== after ? '. Poder: ' + before + ' → ' + after + '.' : '.'));
+    note((done === 1 ? '1 peça trocada' : done + ' peças trocadas') + ' de lugar' + (before && after && before !== after ? ': Poder de ' + before + ' para ' + after + '.' : '.'));
     return true;
   }
 
@@ -1414,7 +1836,7 @@ function createGear({ $, all, text, ready, click, wait, until, go, modal, report
 // Builds, pets, presentes, masmorras e Torre. Só interage pela interface.
 // Cada rotina devolve em quantos milissegundos quer ser chamada de novo.
 function createActivities({ $, all, text, ready, click, wait, until, go, modal, active, report, note, defer,
-  progress, visible, amount, log }, easy) {
+  progress, visible, amount, closeEgg, capacity, log }, easy) {
   const MIN = 60000, HOUR = 60 * MIN;
   const valueOf = (selector, root) => text($(selector, root));
   const badge = tab => $('#tabs .nv[data-tab="' + tab + '"] .tb');
@@ -1468,35 +1890,17 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     return 6 * HOUR;
   }
 
-  // Espera o pet aparecer e fecha a animação, sem abrir outro ovo.
-  async function closeEgg() {
-    const end = Date.now() + 35000;
-    let born = false;
-    while (Date.now() < end) {
-      const stage = $('.fu-stage.ph:not(.out)');
-      if (!stage) {
-        if (born) return true;
-        await wait(300);
-        continue;
-      }
-      const close = all('.ph-again', stage).find(el => /^Fechar$/i.test(text(el)));
-      const prompt = /^toque para continuar$/i.test(valueOf('.ph-tip', stage));
-      if ($('.fu-cap .fu-cn', stage)) born = true;
-      if (!born || (!close && !prompt)) { await wait(350); continue; }
-      await wait(1200);
-      if (stage.isConnected && !stage.matches('.out')) click(close || stage);
-      await wait(600);
-    }
-    return false;
-  }
-
   // docs/08: o Ovo Raro é a fonte real de pets fortes e choca em 12 h. Incubadora
   // vazia é tempo perdido. Nunca usa acelerador nem compra incubadora.
   async function pets(j) {
     await go('pets');
     if (!await until(() => $('#panel .pt-inc'), 6000)) return 10 * MIN;
+    // Com a mochila cheia nenhum ovo choca. A Forja abre espaço um pouco antes disso (clearSpace, em baus.js).
+    const room = capacity('pet') ?? 10;
+    if (room < 10 && visible() && !(j.cool.ovo > Date.now())) j.full ||= 'pet';
+    if (room < 1) return j.full ? MIN : 10 * MIN;
     let born = 0, placed = 0;
-    while (visible() && born < 10) {
+    while (visible() && born < Math.min(10, room)) {
       const hatch = $('#panel .pt-inc.ok [data-act="ptHatch"]');
       if (!ready(hatch)) break;
       report('Pets', 'Abrindo um Ovo Raro pronto.');
@@ -1595,7 +1999,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       // A renda não acumula. Sem andar vencido, confere de novo na próxima hora.
       if (/coletado hoje/i.test(valueOf('#panel [data-act="twDaily"]'))) j.incomeDay = day();
     }
-    if (got) { progress(); note('Recompensas grátis coletadas: ' + got + '.'); }
+    if (got) { progress(); note(got === 1 ? 'Peguei 1 prêmio grátis.' : 'Peguei ' + got + ' prêmios grátis.'); }
     // O jogo marca a aba com "!" enquanto a inscrição da Hidra está aberta, das 19h às 21h.
     if (badge('worldboss') && j.hydraDay !== day()) await hydra(j);
     return Number(brt({ hour: '2-digit', hourCycle: 'h23' })) === 18 ? 30 * MIN : HOUR;
@@ -1761,7 +2165,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       j.lost.set(f.key, f.ours);
       j.due[f.kind] = Date.now() + (f.kind === 'dungeon' ? 20000 : 10 * MIN);
     }
-    note(f.name + ' · ' + line);
+    note(f.name + ': ' + line, false, f.kind);
   }
 
   const outcomeBox = f => f.kind === 'tower' ? $('#modal:not(.hidden) .tw-res') :
@@ -1804,7 +2208,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       if (!f.seen && Date.now() > f.startBy) {
         j.fight = null;
         j.due[f.kind] = Date.now() + 10 * MIN;
-        note(f.name + ' · a luta não começou. Tento de novo em 10 min.');
+        note(f.name + ': a luta não começou. Tento de novo em 10 min.');
         return;
       }
       if (f.seen && !active()) f.ended ??= Date.now();
@@ -1812,7 +2216,8 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       f.outcome = { win: await advanced(f) };
     }
     const { win } = f.outcome;
-    finish(j, win, win ? 'vitória.' : 'derrota. Volto a este nível quando o poder subir 5%.');
+    const where = (f.level || '').replace(/^Enfrentar o Andar/i, 'andar');
+    finish(j, win, (win ? 'venci' : 'perdi') + (where ? ' ' + where : '') + '.' + (win ? '' : ' Volto quando o Poder subir 5%.'));
   }
 
   // Aviso aberto sem ninguém por perto trava a noite toda. Pega o prêmio de login e
@@ -1866,7 +2271,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // passa na frente: gasta até 2,5 vezes menos por nível, e cada nível vale 2,5% de Poder (docs/10).
   const WORTH = 0.02, HORIZON = 14;
   // Troca aos poucos: a equipe fica com ao menos 65% do Poder e carrega os novatos em fases altas.
-  const CARRY = 0.65;
+  const CARRY = 0.65, LEAST = 0.4;
   const BASIC = ['Tanque', 'DPS', 'Curandeiro'];
   const covered = (party, role) => party.some(m => m.role === role);
   // A equipe que mais cresce repetindo chefe: três DPS e dois Amplificadores, sem tanque nem curandeiro. Nos
@@ -1874,9 +2279,15 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // Em sete dias no motor do jogo, com contas de 6 mil a 400 mil de Poder: de 1,8 a 3 vezes o Poder e a
   // fronteira mais longe. Torre e masmorra empatam em dois dias (docs/10).
   const GROW = ['DPS', 'Amplificador'], INSTEAD = { Tanque: 'um tanque', Curandeiro: 'um curandeiro', Supressor: 'um Supressor' };
-  const boosted = j => !!j.options.amps && !!j.scene;
+  const boosted = j => !!j.options.helpers && !!j.scene;
   const replaces = (j, hero, out) => boosted(j) && GROW.includes(hero.role) && !GROW.includes(out.role);
   const rankOf = el => Number(el.className.match(/\br(\d)\b/)?.[1]);
+  // Sem "Aceitar raridade menor", vale o longo prazo: raridade maior entra mesmo levando semanas para alcançar.
+  // Em 90 dias no motor do jogo, raridade menor rendeu mais só no primeiro mês; no fim, ficou 13% atrás.
+  // O potencial ainda conta: um Mítico de potencial muito baixo nunca passaria o Lendário que está na vaga.
+  const climbs = (j, hero, out) => !j.options.lower && hero.rank > out.rank && hero.role === out.role && future(hero) >= future(out);
+  // A equipe aguenta carregar o novato? Raridade maior pode derrubar mais, porque entra para ficar.
+  const holds = (j, hero, out, after, full) => after >= full * (climbs(j, hero, out) ? LEAST : CARRY);
   const label = h => h.name + ' ' + RARITY[h.rank] + ' (potencial ' + h.potential + (h.level > 20 ? ', nível ' + h.level : '') + ')';
   const slots = () => all('#partyBar .pcard');
   const ids = list => list.map(h => h.id).sort().join();
@@ -1941,17 +2352,18 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
         // Entre DPS e Amplificador, só troca de função o que passa de três DPS ou falta para chegar neles.
         if (free ? !same && !replaces(j, hero, out) && (!GROW.includes(hero.role) || (hero.role === 'DPS') === (count('DPS') >= 3) || (hero.role !== 'DPS' && count('DPS') < 4)) :
           out.role === 'DPS' && hero.role !== 'DPS' && !lacking(hero)) continue;
-        const carried = now - out.power + hero.power >= full * CARRY;
+        const climb = climbs(j, hero, out), carried = holds(j, hero, out, now - out.power + hero.power, full);
         const shooter = free ? GROW.includes(hero.role) : hero.role === 'DPS' && (same || third(hero, out));
         let gain, better, cheap = false;
         if (j.scene && shooter) {
-          if (!carried || (!j.options.tiers && hero.rank < out.rank && (same || hero.role === 'DPS'))) continue;
+          // Raridade menor não tira ninguém da mesma função. Com Amplificadores, ainda completa os três DPS.
+          if (!carried || (!j.options.lower && hero.rank < out.rank && (same || (!free && hero.role === 'DPS')))) continue;
           gain = forecast(j, hero, out);
-          better = gain >= WORTH;
+          better = climb || gain >= WORTH;
         } else {
           gain = future(hero) / future(out);
-          better = hero.rank >= out.rank - third(hero, out) && gain >= needed(hero, out) && carried;
-          if (j.scene && j.options.tiers && hero.role === out.role) {
+          better = carried && (climb || (hero.rank >= out.rank - third(hero, out) && gain >= needed(hero, out)));
+          if (j.scene && j.options.lower && hero.role === out.role) {
             if (hero.rank < out.rank) {
               gain = easy() && seasoned(others) && carried ? seat(j, hero, out, 3) : 0;
               better = gain >= SOON;
@@ -2010,7 +2422,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     await go('agentes');
     if (!await until(() => $('#panel .ag-team'), 5000)) return 10 * MIN;
     await wait(300);
-    let reserve = bench(), moves = 0, checks = 0, move = await hired(party, reserve);
+    let reserve = bench(), moves = 0, checks = 0, move = await hired(j, party, reserve);
     j.teamAt = Date.now();
     while (moves < 5 && !(moves && j.scene && j.scene.crew.length !== party.length) && (move ||= nextMove(j, party, reserve))) {
       const { hero, out, shooter } = move;
@@ -2037,10 +2449,11 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       moves++;
       progress();
       changed(j);
-      note('Entrou ' + line + (hero.power < out?.power ? ' O Poder cai até ele subir de nível.' : '') +
+      note(hero.name + ' ' + RARITY[hero.rank] + (out ? ' no lugar de ' + out.name + ' ' + RARITY[out.rank] : ' na vaga livre') + '. Potencial ' + hero.potential + ', nível ' + (hero.level || 1) +
+        (out ? ', contra potencial ' + out.potential + ', nível ' + (out.level || 1) : '') + '.' + (hero.power < out?.power ? ' O Poder cai até ele subir de nível.' : '') +
         (later > 1 ? ' Em ' + HORIZON + ' dias deve ter ' + later.toFixed(1).replace('.', ',') + ' vezes o Poder de quem saiu' +
           (hero.rank < out.rank ? ', porque raridade menor gasta menos EXP por nível.' : '.') : '') +
-        (hero.role === 'Amplificador' && INSTEAD[out?.role] ? ' Os bônus dele valem para a equipe toda e, nos chefes repetidos, rendem mais que ' + INSTEAD[out.role] + '.' : ''));
+        (hero.role === 'Amplificador' && INSTEAD[out?.role] ? ' Os bônus dele valem para a equipe toda e, nos chefes repetidos, rendem mais que ' + INSTEAD[out.role] + '.' : ''), true);
     }
     // Vaga preenchida muda a conta inteira: relê tudo antes de seguir.
     const again = j.scene && j.scene.crew.length !== party.length;
@@ -2055,13 +2468,13 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     await chrome.storage.local.set({ recruit: { name, rank, level, potential, out: out.id, at: Date.now() } });
     j.due.team = Date.now() + 1500;
   }
-  async function hired(party, reserve) {
+  async function hired(j, party, reserve) {
     const { recruit: wanted } = await chrome.storage.local.get('recruit');
     if (!wanted) return null;
     const hero = reserve.find(h => ['name', 'rank', 'potential'].every(key => h[key] === wanted[key]) && h.level >= wanted.level);
     const out = party.find(m => m.id === wanted.out);
     // Se a equipe ainda não aguenta a troca, ele espera na reserva, com cadeado (guard).
-    const now = sum(party.map(m => m.power)), early = hero && out && (now - out.power + hero.power < now * CARRY ||
+    const now = sum(party.map(m => m.power)), early = hero && out && (!holds(j, hero, out, now - out.power + hero.power, now) ||
       (!GROW.includes(hero.role) && !seasoned(party.filter(m => m !== out))));
     if ((hero && !early) || Date.now() - wanted.at > 72 * HOUR) await chrome.storage.local.remove('recruit');
     return hero && out && !early && !party.some(m => m !== out && m.name === hero.name) ? { hero, out } : null;
@@ -2077,7 +2490,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       for (const out of crew) {
         const same = hero.role === out.role;
         if (!(same || replaces(j, hero, out)) || (names.includes(hero.name) && hero.name !== out.name)) continue;
-        if (same && hero.rank < out.rank && !(j.options.tiers && ((boosted(j) ? GROW : ['DPS']).includes(hero.role) || easy()))) continue;
+        if (same && hero.rank < out.rank && !(j.options.lower && ((boosted(j) ? GROW : ['DPS']).includes(hero.role) || easy()))) continue;
         best[hero.role] = Math.max(best[hero.role] || 0, forecast(j, hero, out));
       }
     }
@@ -2098,20 +2511,22 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const lowest = Math.min(...shooters.map(m => m.rank));
     // Vale o lugar do DPS que mais ganharia com a troca. O mais fraco pode ser um novato que acabou de entrar.
     const gainOf = h => Math.max(...shooters.map(m => forecast(j, h, m)));
-    const ranked = reserve.filter(h => h.role === 'DPS' && !h.busy && (j.options.tiers || h.rank >= lowest))
+    const ranked = reserve.filter(h => h.role === 'DPS' && !h.busy && (j.options.lower || h.rank >= lowest))
       .map(h => ({ h, gain: gainOf(h) })).sort((a, b) => b.gain - a.gain);
     for (const h of ranked) {
       if (queue.length >= QUEUE || h.gain < WORTH / 2) break;
       if (!names.has(h.h.name)) { names.add(h.h.name); queue.push(h.h); }
     }
     // E o melhor de cada função de apoio que um dia passaria o titular.
-    if (j.options.tiers) for (const out of party.filter(m => m.role !== 'DPS')) {
+    if (j.options.lower) for (const out of party.filter(m => m.role !== 'DPS')) {
       const passes = h => boosted(j) && h.role === 'Amplificador' ? forecast(j, h, out) >= WORTH : seat(j, h, out, 3) >= SOON;
       const worth = h => boosted(j) && h.role === 'Amplificador' ? forecast(j, h, out) : seat(j, h, out, 7);
       const next = reserve.filter(h => h.role === out.role && !h.busy && !party.some(m => m !== out && m.name === h.name) && passes(h))
         .sort((a, b) => worth(b) - worth(a))[0];
       if (next) queue.push(next);
     }
+    // Quem já foi treinado também: a venda em massa olha só a raridade.
+    queue.push(...reserve.filter(h => h.rank < 3 && h.level >= 50 && !h.busy));
     const wanted = new Set(queue.map(h => h.id)), mine = new Set(guarded);
     for (const h of reserve) {
       const lock = wanted.has(h.id);
@@ -2135,10 +2550,14 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const party = lineup(), reserve = bench();
     const copies = name => [...party, ...reserve].filter(h => h.name === name).length;
     // DPS que renderia mais que um titular fica, a não ser que três melhores já esperem na fila.
-    const gainOf = h => Math.max(...party.filter(m => m.role === 'DPS').map(m => forecast(j, h, m)));
-    // Sem ninguém da função na equipe, o mais forte dela também fica, para o dia em que fizer falta.
-    const useful = h => j.scene && h.role === 'DPS' ? gainOf(h) >= WORTH && reserve.filter(o => o.lock && o.role === 'DPS' && gainOf(o) > gainOf(h)).length < 3 :
-      BASIC.includes(h.role) && !covered(party, h.role) ? !reserve.some(o => o.role === h.role && o.power > h.power) :
+    const gainOf = h => Math.max(-1, ...party.filter(m => m.role === 'DPS' && (j.options.lower || h.rank >= m.rank)).map(m => forecast(j, h, m)));
+    // Sem ninguém da função na equipe, o mais forte dela também fica, para o dia em que fizer falta. Dos
+    // Amplificadores ficam dois personagens: a equipe usa os dois juntos, e novatos custam dias.
+    const spare = h => reserve.some(o => o.name === h.name && o.power > h.power) ||
+      new Set(reserve.filter(o => o.role === h.role && o.name !== h.name && o.power > h.power).map(o => o.name)).size >= (h.role === 'Amplificador' ? 2 : 1);
+    const useful = h => party.some(m => climbs(j, h, m)) ? true :
+      j.scene && h.role === 'DPS' ? gainOf(h) >= WORTH && reserve.filter(o => o.lock && o.role === 'DPS' && gainOf(o) > gainOf(h)).length < 3 :
+      h.role !== 'Supressor' && !covered(party, h.role) ? !spare(h) :
       party.some(m => m.role === h.role && (boosted(j) && h.role === 'Amplificador' ? forecast(j, h, m) >= WORTH :
         h.rank >= m.rank && future(h) >= future(m) && (!j.scene || seat(j, h, m, 7) >= 1)));
     const taken = new Map();
@@ -2157,13 +2576,19 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     j.petsAt = null;
     j.due.builds = j.due.pets = 0;
   }
-  // Troca feita pelo jogador: a escolha dele fica até o fim da sessão, e o resto se ajusta a ela.
+  // Troca feita pelo jogador: a escolha dele fica até o fim da sessão, e o resto se ajusta a ela. O botão
+  // "Montar melhor equipe" escolhe pelo Poder de agora, então o que ele monta passa pela regra de sempre.
   function watch(j) {
-    const party = slots().map(el => el.dataset.id).filter(Boolean), now = party.sort().join();
+    const party = lineup(), now = ids(party);
     if (!now || now === j.lineup) return;
     if (j.lineup) {
-      const before = j.lineup.split(',');
-      for (const key of party) if (!before.includes(key)) j.chosen.add(key);
+      const before = j.lineup.split(','), came = party.filter(m => !before.includes(m.id)), shuffled = Date.now() - j.shuffled < 3 * MIN;
+      if (!shuffled) for (const m of came) j.chosen.add(m.id);
+      if (j.options.team && came.length) {
+        const who = came.map(m => m.name + ' ' + RARITY[m.rank]).join(', ').replace(/, ([^,]+)$/, ' e $1');
+        note(shuffled ? 'O jogo remontou a equipe pelo Poder de agora. Vou conferir se ficou a melhor.' :
+          who + (came.length > 1 ? ' entraram por escolha sua e ficam' : ' entrou por escolha sua e fica') + ' até a sessão acabar.', true);
+      }
       changed(j);
       j.due.team = Math.min(j.due.team, Date.now() + 5000);
     }
@@ -2176,8 +2601,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       .filter(k => k.gain < needed(k.hero, k.out)).sort((a, b) => b.hero.rank - a.hero.rank || b.gain - a.gain)[0];
     if (!kept || j.kept === kept.hero.id) return;
     j.kept = kept.hero.id;
-    note('Mantive ' + label(kept.out) + '. ' + label(kept.hero) + ', da reserva, ' +
-      (kept.gain < 1 ? 'renderia menos.' : 'não rende o bastante para recomeçar do nível baixo.'));
+    note('Mantive ' + kept.out.name + ' ' + RARITY[kept.out.rank] + ' na equipe. ' + label(kept.hero) + ', da reserva, ' +
+      (kept.gain < 1 ? 'seria mais fraco até no longo prazo.' : 'não rende o bastante para recomeçar do nível baixo.'));
   }
 
   // "Equipar melhores" não tira nada de quem está em outra equipe, e a da Torre nasce como cópia da
@@ -2238,10 +2663,11 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // crescimento até a próxima conferida.
   const LOOT = 1.4, pays = (need, strength) => strength * 1.03 <= need * 2 / 1.3;
   // A mais de 30 fases da fronteira o jogo corta a EXP. Por isso avançar tudo o que dá deixa a conta mais lenta:
-  // em 14 dias, segurar a fronteira até isso não custar EXP rendeu quase o dobro de EXP e 5 vezes o Poder.
+  // em 14 dias, indo até onde a equipe vence, ela ficou com um quarto do Poder.
   const faded = far => far <= 30 ? 1 : Math.max(0.3, 1 - 0.7 * (far - 30) / 120);
-  // Só avança quando não custa nada. Aceitar 2% de perda por mundo dava um terço a menos de Poder em sete dias.
-  const GO = 0.999, HALT = 0.985;
+  // Avança enquanto isso custar até 5% da EXP. Exigir custo zero deixava a campanha parada por mais de um dia e só
+  // rendia 5% a mais de Poder em sete dias. Aceitar 8% já dava 17% a menos (docs/10).
+  const GO = 0.95, HALT = 0.94;
   // Quanto pede o chefe de cada mundo, do Normal ao Inferno, em milhares (CAL no código do jogo). Poupa abrir
   // o mapa mundo a mundo e mostra o que vem depois da fronteira.
   const ASKS = ('1.91 3.06 4.57 5.62 6.73 8 9.44 11.1 12.9 15.1 17.2 19.6 22.2 25.2 28.4 32.1 36.1 40.5 64.3 102 108 ' +
@@ -2258,6 +2684,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   const REACH = 0.6, HOPELESS = 0.5;
   // Fronteira que já venceu esta equipe ganha uma luta só de teste, que leva cerca de um minuto.
   const STUCK = 8 * MIN, QUICK = 1.6 * MIN, GROWTH = 1.05, RETRY = 3 * HOUR, TRIAL = 4 * MIN;
+  // Poder para voltar à fronteira: um pouco acima do que ela já venceu, e o que o último chefe perdido indica.
+  const enough = (tried, need, limit) => Math.max(tried * GROWTH, need * REACH, limit?.need ? need / limit.need * limit.power * GROWTH : 0);
   let wall = null;
   const loaded = chrome.storage.local.get('farm').then(saved => { wall = saved.farm || null; });
   function setWall(value) {
@@ -2329,6 +2757,17 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const free = richest(list, strength, 0).value;
     return beyond(stage, strength) >= free ? 1 : richest(list, strength, stage + 10).value / free;
   }
+  // Com quanto Poder a fronteira deixa de custar EXP.
+  async function freed(stage, strength) {
+    for (let p = strength; p < strength * 8; p *= 1.04) if (await keeps(stage, p) >= GO) return p;
+    return 0;
+  }
+  // O jogador foi para a fronteira com a mão: a campanha anda dali até a equipe travar, mesmo cortando a EXP.
+  function push(j) {
+    if (!j.push) note('Combinado: avanço daqui até a equipe travar.', true, 'farm');
+    j.push = true;
+    j.due.farm = Math.min(j.due.farm, Date.now() + 2500);
+  }
   // O próprio jogo conta vitórias e derrotas de cada fase: Relatório > Rendimento por fase.
   async function tally() {
     const open = $('[data-act="repOpen"]');
@@ -2350,6 +2789,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (ready(close)) { click(close); await wait(300); }
     return view && { wins: count('vitória'), losses: count('derrota'), time: times.length > 2 ? sum(times) / times.length : 0 };
   }
+  const atBoss = async world => !!(await bossOf(world))?.matches('.here');
   async function settle(j, front, strength, need, held) {
     const best = await bestBoss(stageOf(front), strength), world = best?.world;
     if (!best) {
@@ -2361,7 +2801,9 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const known = wall?.front === front ? wall : null, again = repeating() && known;
     const next = { front, need, limit: wall?.limit, slope: wall?.slope, used: wall?.slope, loot: pays(best.need, strength), asks: best.need, share: best.need / strength, at: strength, world,
       since: again ? known.since : Date.now(), power: again ? known.power : Math.max(strength, known?.power || 0) };
-    if (again && known.world === world) { setWall(next); return 5 * MIN; }
+    next.back = Math.max(enough(next.power, need, next.limit), held ? await freed(stageOf(front), strength) : 0);
+    // Fora do chefe, quem mudou de fase foi o jogador. Com "Avançar sozinho" desligado, a equipe ficaria parada lá.
+    if (again && known.world === world && await atBoss(world)) { setWall(next); return 5 * MIN; }
     const before = valueOf('.xpm b');
     await setAuto(false);
     const target = await bossOf(world);
@@ -2369,7 +2811,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     click(target);
     setWall(next);
     j.due.boosts = Date.now();
-    note((held ? 'Fronteira segurada em ' + front + ': ir mais longe agora cortaria a EXP. ' : 'Campanha travada em ' + front + '. ') +
+    note((held ? 'Fronteira segurada em ' + front : 'Campanha travada em ' + front) + ' até uns ' + short(next.back) + ' de Poder. ' + (held ? 'Antes disso, avançar cortaria a EXP. ' : '') +
       'Repetindo o chefe do ' + worldName(world) + ', que dá mais EXP' + (next.loot ? ', baús e fragmentos.' : '.'));
     await wait(900);
     j.trial = { world, before, since: Date.now(), ...await tally() };
@@ -2383,33 +2825,33 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!autoBox() || !/^M\d+-F\d+/.test(front) || !(strength > 0)) return 10 * MIN;
     const auto = autoBox().checked, first = !j.front;
     // Avanço desligado pelo jogador: a fase é escolha dele.
-    if (!auto && !wall) return 10 * MIN;
+    if (!auto && !wall && !j.push) return 10 * MIN;
     const known = wall?.front === front ? wall : null;
     const need = amount(valueOf('#panel .m2-node.front small')) || known?.need || 0;
     const chance = strength >= need * HOPELESS;
-    // O último chefe que venceu esta equipe diz quanto Poder ela precisa por ponto recomendado.
-    const { limit } = wall || {}, bar = limit?.need ? need / limit.need * limit.power * GROWTH : 0, stage = stageOf(front);
-    const ripe = !known || strength >= Math.max(known.power * GROWTH, need * REACH, bar) || (chance && Date.now() - known.since >= RETRY);
+    const { limit, slope } = wall || {}, stage = stageOf(front);
+    const ripe = !known || strength >= enough(known.power, need, limit) || (chance && Date.now() - known.since >= RETRY);
     if (auto) {
       if (j.front?.text !== front) j.front = { text: front, since: Date.now() };
       // Fronteira fora de alcance, ou que venceu esta equipe há pouco, não precisa de outra espera.
-      const held = await keeps(stage, strength) < HALT;
-      if (!held && chance && Date.now() - j.front.since < (known ? QUICK : STUCK) && !(first && !ripe)) return known ? QUICK : 2 * MIN;
+      const held = !j.push && await keeps(stage, strength) < HALT;
+      if (!held && chance && Date.now() - j.front.since < (known ? QUICK : STUCK) && (j.push || !first || ripe)) return known ? QUICK : 2 * MIN;
+      j.push = false;
       return settle(j, front, strength, need, held);
     }
-    const held = await keeps(stage, strength) < GO;
-    if (ripe && !held) {
+    const held = !j.push && await keeps(stage, strength) < GO;
+    if (j.push || (ripe && !held)) {
       await setAuto(true);
       const advance = $('#panel [data-act="goFront"]');
       if (ready(advance)) click(advance);
-      setWall({ front, need, limit: wall.limit, slope: wall.slope, power: known?.power || 0, since: Date.now() });
+      setWall({ front, need, limit, slope, power: known?.power || 0, since: Date.now() });
       j.front = { text: front, since: Date.now() };
-      note('Campanha: de volta à fronteira ' + front + ' para tentar avançar.');
+      note('Campanha: avançando de ' + front + '.');
       return QUICK * 1.05;
     }
     j.front ||= { text: front, since: Date.now() };
     // O melhor chefe muda junto com o Poder da equipe e com o ritmo das lutas.
-    if (first || !(Math.abs(strength / wall.at - 1) < 0.04) || Math.abs((wall.slope || PACE) / (wall.used || PACE) - 1) > 0.15) return settle(j, front, strength, need, held);
+    if (first || !await atBoss(wall.world) || !(Math.abs(strength / wall.at - 1) < 0.04) || Math.abs((wall.slope || PACE) / (wall.used || PACE) - 1) > 0.15) return settle(j, front, strength, need, held);
     if (j.trial?.world !== wall.world || j.trial.wins === undefined) {
       j.trial = { world: wall.world, since: Date.now(), ...await tally() };
       return TRIAL;
@@ -2446,7 +2888,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     await loaded;
     await go('jogar');
     const open = $('#pbBuffs [data-act="buffOpen"]');
-    if (!ready(open) || !$('.bag', open)) return 30 * MIN;
+    if (!ready(open) || !$('.bag', open)) return Math.min(30, await portal(j)) * MIN;
     // Só os chefes repetidos dão fragmentos em quantidade, e só os que ainda estão à altura da equipe.
     const wanted = Object.keys(BOOSTS).filter(key => key !== 'frag' || (repeating() && wall.loot !== false));
     click(open);
@@ -2470,7 +2912,28 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const close = all('#modal:not(.hidden) [data-act="closeModal"]').pop();
     if (ready(close)) { click(close); await wait(300); }
     if (used.length) note('Boost de ' + used.join(', ') + ' ligado por 1 hora.');
-    return next * MIN + 5000;
+    return Math.min(next, await portal(j)) * MIN + 5000;
+  }
+  // Cada vitória tem 0,07% de chance de abrir um Portal Divino, e uma Chave guardada leva isso a 0,57% ou mais
+  // por 1 hora. A equipe entra sozinha e, se vencer, ganha um Baú Divino. A chance cai longe da fronteira.
+  const NEAR = 60;
+  async function portal(j) {
+    const door = $('#hudDv'), front = valueOf('#panel [data-act="goFront"] b');
+    if (!ready(door) || door.matches('.on') || Date.now() < j.keysAt) return 60;
+    if (repeating() && /^M\d+-F\d+/.test(front) && stageOf(front) - wall.world * 10 - 9 > NEAR) return 60;
+    click(door);
+    if (!await until(() => $('#modal:not(.hidden) .dv-key'), 4000)) defer('A janela dos Encontros Divinos não abriu.', 30 * MIN);
+    await wait(300);
+    // A mais forte primeiro. Elas não somam.
+    const button = all('#modal:not(.hidden) [data-act="dvUse"]').filter(ready).pop(), name = valueOf('b', button?.closest('.dv-key'));
+    if (button) {
+      report('Portal Divino', 'Ligando a ' + name + '.');
+      click(button);
+      if (await until(() => door.matches('.on'), 12000)) { note(name + ' ligada por 1 hora.'); progress(); }
+    } else j.keysAt = Date.now() + 6 * HOUR;
+    const close = $('#modal:not(.hidden) .mclose[data-act="closeModal"]') || all('#modal:not(.hidden) [data-act="closeModal"]').pop();
+    if (ready(close)) { click(close); await wait(300); }
+    return 60;
   }
 
   // O VIP dá +25% de EXP o tempo todo, mais incubadoras e soneca melhor. É o que mais rende por
@@ -2506,7 +2969,10 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     return 6 * HOUR;
   }
 
-  return { team, watch, arrived, petOffer, passPets, farm, boosts, vip, recruit, spares, atHome, easy };
+  // Por que a equipe está naquele chefe, para quem abrir o diário.
+  const plan = () => repeating() ? 'Repetindo o chefe do ' + worldName(wall.world) + '.' + (wall.back ? ' Volto a avançar com uns ' + short(wall.back) + ' de Poder.' : '') : '';
+
+  return { team, watch, arrived, petOffer, passPets, farm, push, boosts, vip, recruit, spares, atHome, easy, holds, plan };
 }
 // Mercado entre jogadores: recebe as vendas, anuncia o que sobra, compra e dá lances no que mais
 // fortalece a equipe. Só interage pela interface. Regras e preços em docs/05 e docs/10.
@@ -2612,8 +3078,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     progress();
     const sum = cur => got.filter(g => g.cur === cur).reduce((total, g) => total + (g.value || 0), 0);
     for (const g of got) log.add('sold', g);
-    note('Mercado: ' + got.length + (got.length === 1 ? ' venda recebida' : ' vendas recebidas') + ' (' +
-      [sum('dia') && sum('dia') + ' diamantes', sum('gold') && show(sum('gold')) + ' de ouro'].filter(Boolean).join(' e ') + ').');
+    note('Vendi no Mercado: +' + [sum('dia') && sum('dia') + (sum('dia') === 1 ? ' diamante' : ' diamantes'), sum('gold') && show(sum('gold')) + ' de ouro'].filter(Boolean).join(' e ') +
+      (got.length > 1 ? ', de ' + got.length + ' vendas.' : '.'), true);
   }
 
   // Tudo que não melhora nenhum dos cinco. O Selo de Valor fica: um dia ele vale dinheiro de verdade.
@@ -2759,7 +3225,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     keep();
     progress();
     log.add('list', { kind: g.kind, name: g.name, rank: g.rank, refine: g.refine, level: g.level, price, cur });
-    note('Anunciado no Mercado: ' + g.name + ' ' + power.RARITY[g.rank] + (g.refine ? ' +' + g.refine : '') + (g.level ? ' nível ' + g.level : '') +
+    note('Anunciei ' + g.name + ' ' + power.RARITY[g.rank] + (g.refine ? ' +' + g.refine : '') + (g.level ? ' nível ' + g.level : '') +
       ' por ' + show(price) + ' ' + currency(cur) + '.');
     return true;
   }
@@ -2806,7 +3272,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!result.ok) { log.fail('price', result.line || 'sem confirmação', { name: ad.title, price }); return false; }
     if (ad.key) memory.tries[ad.key] = { ...ad.tried, price, at: Date.now(), fair: 2 };
     log.add('price', { name: ad.title, from: ad.price, price, cur: ad.cur });
-    note('Preço de ' + ad.title + ' ' + power.RARITY[ad.rank] + ' no Mercado: de ' + ad.price + ' para ' + price + ' ' + currency(ad.cur) + '.');
+    note('Baixei ' + ad.title + ' ' + power.RARITY[ad.rank] + ' de ' + ad.price + ' para ' + price + ' ' + currency(ad.cur) + '.');
     return true;
   }
   // Herói anunciado por um preço que só vale para nível alto: corrige, ou devolve à reserva se não vale a vaga.
@@ -2819,7 +3285,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       else if (await withdraw(ad)) {
         freed++;
         memory.tries[ad.key].done = true;
-        note('Tirei do Mercado ' + ad.title + ' ' + power.RARITY[ad.rank] + ' nível ' + ad.level + ': outros vendem por bem menos, e a vaga vale mais com outra peça.');
+        note('Tirei ' + ad.title + ' ' + power.RARITY[ad.rank] + ' do Mercado. Outros vendem por bem menos, e a vaga vale mais com outra peça.');
       }
     }
     keep();
@@ -2833,7 +3299,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       if (!(good.value >= 2 * weak[0]?.value)) break;
       const ad = weak.shift();
       if (!await withdraw(ad)) break;
-      note('Tirei do Mercado ' + ad.title + ' ' + power.RARITY[ad.rank] + ' para dar a vaga a ' + good.name + ' ' + power.RARITY[good.rank] + ', que vale mais.');
+      note('Tirei ' + ad.title + ' ' + power.RARITY[ad.rank] + ' do Mercado. A vaga vai para ' + good.name + ' ' + power.RARITY[good.rank] + ', que vale mais.');
       freed++;
     }
     return freed;
@@ -2963,7 +3429,18 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   const WORTH = 0.005, SMALL = 0.0025, OTHER = 0.015;
   const cost = (o, price = o.price) => o.cur === 'dia' ? price : price / GOLD;
   const GROW = ['DPS', 'Amplificador'], AMPS = ['Elyon', 'Ellie', 'Seraphine'];
-  function gainOf(o, { team, shop, rate, tiers, amps, easy, pets, home = {} }) {
+  // O ouro entra o dia todo, então a ordem das compras é pelo que cada uma rende por ouro, caiba no bolso agora ou
+  // não. Em 29/12, sete peças de +0,3% comeram 870 mil e adiaram por horas uma Ellie de +6% que custava 1 milhão.
+  // Espera no máximo doze horas pela melhor.
+  const PATIENCE = 12;
+  let goal = null;
+  const plan = () => goal ? 'Juntando ouro para ' + label(goal) + ' (' + show(goal.price) + ').' : '';
+  // Ouro por hora, medido entre uma visita e outra. Na primeira, um palpite: o que está guardado levou três horas.
+  function earning(gold) {
+    const { at = 0, gold: before = 0, rate = 0 } = memory.flow || {}, hours = (Date.now() - at) / HOUR, now = (gold - before) / hours;
+    return hours > 0.2 && hours < 24 && now > 0 ? (rate ? (rate + now) / 2 : now) : rate || gold / 3;
+  }
+  function gainOf(o, { team, shop, rate, lower, amps, easy, pets, home = {}, holds = () => true }) {
     if (o.kind === 'item') return { gain: shop.gain(o) };
     if (o.kind === 'pet') return { gain: pets.gain(o.pet) };
     // Personagem repetido só entra no lugar da própria cópia.
@@ -2971,7 +3448,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     // Raridade menor cresce mais (evolucao.js). Tanque e curandeiro novatos só com a campanha folgada.
     // Com os Amplificadores ligados, eles e os DPS também entram no lugar de tanque, curandeiro e Supressor.
     const outs = team.map((h, i) => i).filter(i => (twin < 0 || i === twin) && (team[i].role === o.role ?
-      (tiers && (o.role === 'DPS' || (amps && o.role === 'Amplificador') || easy)) || o.rank >= team[i].rank : amps && GROW.includes(o.role) && !GROW.includes(team[i].role)));
+      (lower && (o.role === 'DPS' || (amps && o.role === 'Amplificador') || easy)) || o.rank >= team[i].rank : amps && GROW.includes(o.role) && !GROW.includes(team[i].role)) &&
+      // Herói que derrubaria demais a equipe ficaria na reserva, e o preço seria perdido.
+      holds(o, i));
     const best = outs.map(i => ({ gain: power.swapGain(team, shop.kits, i, o, rate), out: team[i] })).sort((a, b) => b.gain - a.gain)[0];
     return best ? { ...best, gain: best.gain - (home[o.role] || 0) } : { gain: -1 };
   }
@@ -3050,7 +3529,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       got.push(pick);
       progress();
       log.add('buy', { key: label(pick), price: pick.price, cur: 'dia', gain: Math.round(pick.gain * 1e4) / 1e4 });
-      note('Comprado no Mercado: ' + label(pick) + ' por ' + pick.price + (pick.price === 1 ? ' diamante' : ' diamantes') + ', para usar o ouro que está sobrando.');
+      note('Comprei ' + label(pick) + ' por ' + pick.price + (pick.price === 1 ? ' diamante' : ' diamantes') + '. Usam o ouro que está sobrando.', true);
       // Chegam pelo Correio e vão direto para a Forja.
       j.due.gifts = Date.now() + 1000;
       j.due.refine = Date.now() + 20000;
@@ -3060,8 +3539,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
 
   async function shopping(j) {
     await recall();
-    const money = await budget(j);
+    const money = await budget(j), income = earning(wallet('gold'));
     if (money.dia < 1 && money.gold < 100000) return 2 * HOUR;
+    goal = null;
     // Sem vaga, a compra ficaria presa no Mercado.
     await routines.room(j, 6);
     const snapshot = await gear.read();
@@ -3070,16 +3550,22 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const rate = j.rate = figure(valueOf('.xpm b')) || j.rate || 0;
     if (!rate && $('.xpm b')) return 5 * MIN;
     const { team } = snapshot, shop = power.workshop(team, snapshot.items.filter(item => item.reach));
-    const place = { team, shop, rate: rate || 1000, tiers: j.options.tiers, amps: j.options.amps, easy: growth.easy() };
+    const place = { team, shop, rate: rate || 1000, lower: j.options.lower, amps: j.options.helpers, easy: growth.easy() };
+    const pieces = i => Object.values(shop.kits[i]).filter(Boolean), strength = team.map((h, i) => power.powerOf(h, pieces(i))), full = strength.reduce((a, b) => a + b, 0);
+    place.holds = (o, i) => growth.holds(j, o, team[i], full - strength[i] + power.powerOf(o, pieces(i)), full);
     if (j.options.team) place.home = await growth.atHome(j, place);
     if (j.options.pets) place.pets = await petsOf(place);
     await enter('buy');
     if (locked()) return 6 * HOUR;
-    // Peças abaixo da pior que a equipe usa não entram na conta.
-    const worst = Math.min(...shop.kits.flatMap(kit => power.SLOTS.map(slot => kit[slot]?.rank ?? 0)));
-    const rounds = [];
-    if (money.dia >= 1) rounds.push({ kind: 'item', cur: 'dia', rank: Math.max(4, Math.min(5, worst + 1)), pages: 7 }, { kind: 'hero', cur: 'dia', rank: '', pages: 5 });
-    if (money.gold >= 100000) rounds.push({ kind: 'item', cur: 'gold', rank: Math.min(5, Math.max(3, worst + 1)), pages: 4 }, { kind: 'hero', cur: 'gold', rank: '', pages: 4 });
+    // Peças abaixo da pior que a equipe usa não entram na conta. O filtro do jogo é "a partir de". Por diamante, nem
+    // as de tier menor que o comum entre os DPS: o preço mínimo é 1, e uma Mítica custa o mesmo. Por ouro, a Mítica sai
+    // de 1,2 a 3 milhões e rende até 0,2%, então quem compensa é a Lendária de uns 120 mil.
+    const ranks = shop.kits.map(kit => power.SLOTS.map(slot => kit[slot]?.rank ?? 0)), worst = Math.min(...ranks.flat());
+    const shooters = ranks.filter((_, i) => team[i].role === 'DPS').flat().sort((a, b) => a - b), usual = shooters[shooters.length >> 1] || 0;
+    const from = least => Math.min(5, Math.max(least, worst + 1)), rounds = [];
+    if (money.dia >= 1) rounds.push({ kind: 'item', cur: 'dia', rank: from(Math.max(4, usual)), pages: 7 }, { kind: 'hero', cur: 'dia', rank: '', pages: 5 });
+    // Heróis antes das peças: o melhor deles pode valer mais que todas e merecer que o ouro espere.
+    if (money.gold >= 100000) rounds.push({ kind: 'hero', cur: 'gold', rank: '', pages: 4 }, { kind: 'item', cur: 'gold', rank: from(3), pages: 4 });
     if (money.dia >= 1) rounds.push({ kind: 'pet', cur: 'dia', rank: 3, pages: 3 });
     // Amplificador bom rende mais que qualquer outra compra e custa pouco, então vem primeiro.
     if (place.amps) rounds.unshift({ kind: 'hero', cur: money.dia < 1 ? 'gold' : money.gold < 100000 ? 'dia' : '', rank: '', pages: 1, names: AMPS });
@@ -3100,8 +3586,10 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       let list = seen.map(priced).filter(o => o.gain > 0).sort((a, b) => b.ratio - a.ratio).slice(0, 80);
       if (list[0] && !(best?.ratio >= list[0].ratio)) best = list[0];
       log.add('scan', { ...round, seen: seen.length, top: list[0] && { name: label(list[0]), price: list[0].price, gain: Math.round(list[0].gain * 1e4) / 1e4 } });
+      const wish = list.find(o => o.cur === 'gold' && o.price > money.gold && o.price - money.gold <= income * PATIENCE && o.ratio >= WORTH && o.gain >= SMALL);
+      if (wish && !(goal?.ratio >= wish.ratio)) goal = wish;
       for (let i = 0; i < 12 && list.length; i++) {
-        const fits = list.filter(o => o.price <= money[o.cur] && o.ratio >= WORTH && o.gain >= SMALL);
+        const fits = list.filter(o => o.price <= money[o.cur] && o.ratio >= WORTH && o.gain >= SMALL && !(o.cur === 'gold' && goal?.ratio > o.ratio));
         // Só um herói ocupa a vaga, então vale o maior ganho já descontado o preço, e não o mais barato.
         const pick = round.kind === 'hero' ? fits.sort((a, b) => b.gain - b.rent - (a.gain - a.rent))[0] : fits[0];
         if (!pick) break;
@@ -3112,8 +3600,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
         money[pick.cur] -= pick.price;
         progress();
         log.add('buy', { key: label(pick), price: pick.price, cur: pick.cur, gain: Math.round(pick.gain * 1e4) / 1e4, before, after: wallet(pick.cur) });
-        note('Comprado no Mercado: ' + (pick.kind === 'pet' ? 'pet ' : '') + label(pick) + ' por ' + show(pick.price) + ' ' + (pick.price === 1 ? 'diamante' : currency(pick.cur)) +
-          ' (+' + (pick.gain * 100).toFixed(1).replace('.', ',') + '% de Poder' + (pick.pet?.teamExp ? ' em 14 dias).' : pick.kind === 'hero' ? ' nos próximos dias).' : ').'));
+        note('Comprei ' + (pick.kind === 'pet' ? 'o pet ' : '') + label(pick) + ' por ' + show(pick.price) + ' ' + (pick.price === 1 ? 'diamante' : currency(pick.cur)) +
+          '. Deve dar +' + (pick.gain * 100).toFixed(1).replace('.', ',') + '% de Poder' + (pick.pet?.teamExp ? ' em 14 dias.' : pick.kind === 'hero' ? ' nos próximos dias.' : '.'), true);
         bought.push(pick);
         if (pick.kind === 'hero') { await growth.recruit(j, pick); break; }
         if (pick.kind === 'pet') {
@@ -3128,13 +3616,24 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       }
     }
     bought.push(...await fragments(j, place, money, WORTH));
-    if (j.options.bids) await bidding(j, place, money);
+    if (j.options.bids) await bidding(j, place, { ...money, gold: goal ? 0 : money.gold });
     // Deixa os filtros como o jogador costuma encontrar.
     if (ready($('#panel [data-act="mkClear"]'))) click($('#panel [data-act="mkClear"]'));
+    memory.flow = { at: Date.now(), gold: wallet('gold'), rate: income };
+    keep();
+    if (goal) {
+      const missing = goal.price - money.gold, hours = missing / income;
+      log.add('goal', { name: label(goal), price: goal.price, gain: Math.round(goal.gain * 1e4) / 1e4, missing, income: Math.round(income) });
+      if (j.goal !== label(goal)) {
+        j.goal = label(goal);
+        note('Juntando ouro para ' + label(goal) + ', de ' + show(goal.price) + '. Deve dar +' + (goal.gain * 100).toFixed(1).replace('.', ',') + '% de Poder. Faltam ' + show(missing) + ', perto de ' + Math.max(1, Math.round(hours)) + ' h.', true);
+      }
+      return Math.min(3, Math.max(0.5, hours + 0.1)) * HOUR;
+    }
     if (bought.length) return 30 * MIN;
     if (best && !j.saving) {
       j.saving = true;
-      note('Mercado conferido. A melhor oferta era ' + label(best) + ' por ' + show(best.price) + ' ' + currency(best.cur) + ', e guardar rende mais por enquanto.');
+      note('Nada valia a pena no Mercado. A melhor oferta era ' + label(best) + ' por ' + show(best.price) + ' ' + currency(best.cur) + ', e guardar rende mais.');
     }
     return 2 * HOUR;
   }
@@ -3158,7 +3657,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     keep();
     progress();
     log.add('bid', { key: label(o), price: least, cur: o.cur, limit });
-    note('Lance de ' + show(least) + ' ' + currency(o.cur) + ' em ' + label(o) + '. Vou até ' + show(limit) + '.');
+    note('Lance de ' + show(least) + ' ' + currency(o.cur) + ' em ' + label(o) + '. Vou até ' + show(limit) + '.', true);
     return least;
   }
   async function bidding(j, place, money) {
@@ -3224,7 +3723,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     return Object.keys(memory.bids).length ? 8 * MIN : 6 * HOUR;
   }
 
-  return { sell, shopping, bids };
+  return { sell, shopping, bids, plan };
 }
 (() => {
   'use strict';
@@ -3234,7 +3733,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   if (!$('#app #panel') || !$('#hudTray') || $('#vi-baus')) return;
 
   const names = { branco: 'Branco', azul: 'Azul', dourado: 'Dourado', vermelho: 'Vermelho',
-    ovo: 'Ovo Comum', dungeon: 'Masmorra' };
+    ovo: 'Ovo Comum', dungeon: 'Masmorra', divino: 'Divino' };
   const modal = () => $('#modal:not(.hidden)');
   const result = () => $('#cxg', modal());
   const playing = () => !!$('#playView:not([hidden])');
@@ -3245,19 +3744,21 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   const nameOf = key => key === 'dungeon' ? 'Baú de masmorra (M)' : key === 'ovo' ? names[key] : 'Baú ' + names[key];
   const report = (title, line) => ui.message(title, line);
   const log = createLog();
-  const note = line => {
-    if (job.notice !== line) log.add('note', { line });
+  // Os avisos vão para o diário. Só os importantes ("loud") aparecem também embaixo da plaquinha.
+  const note = (line, loud = false, phase = job.phase) => {
+    if (job.notice !== line) log.add('note', { line, phase });
     job.notice = line;
-    ui.note(line);
+    ui.note(line, tabOf(phase), loud);
   };
   const visible = () => document.visibilityState !== 'hidden';
   let job = null, lastTouch = 0;
-  const ui = createPanel({ names, version: log.version, stock, available: () => !!(playing() || panel() || result()),
-    advice: () => routines.advice(), start, resume, stop, saveLog: () => { snapshot('snap'); log.download(); } });
-  // Só existe no Tampermonkey (tampermonkey/adaptador.js). Na extensão, esta linha não faz nada.
-  chrome.runtime.onUpdateAvailable?.addListener(({ version, url }) => ui.update(version, url));
   // Atividades com horário próprio. Rodam entre lotes, a mais atrasada primeiro.
   const TASKS = {
+    // Só existe a pedido, pelo botão do painel (fuse).
+    fuse: { tab: 'forja', first: 0, run: async j => {
+      await routines.fuse(j);
+      if (j.rewards.delete('hero')) growth.arrived(j);
+    } },
     team: { tab: 'agentes', first: 500, run: j => growth.team(j) },
     builds: { tab: 'jogar', first: 1000, run: j => activities.builds(j) },
     boosts: { tab: 'jogar', first: 8000, run: j => growth.boosts(j) },
@@ -3274,8 +3775,15 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     market: { tab: 'mercado', first: 100000, run: j => market.sell(j) },
     shop: { tab: 'mercado', first: 120000, run: j => market.shopping(j) }
   };
+  // A aba do jogo que empresta o ícone a cada aviso do diário.
+  const ICONS = { 'baús': 'baus', 'espaço': 'itens', equipe: 'itens', luta: 'torre', builds: 'agentes', boosts: 'jogar' };
+  const tabOf = phase => ICONS[phase] || TASKS[phase]?.tab;
+  const ui = createPanel({ names, tasks: Object.keys(TASKS), version: log.version, stock, enter, today, start, fuse, change, resume, stop,
+    saveLog: () => { snapshot('snap'); log.download(); } });
+  // Só existe no Tampermonkey (tampermonkey/adaptador.js). Na extensão, esta linha não faz nada.
+  chrome.runtime.onUpdateAvailable?.addListener(({ version, url }) => ui.update(version, url));
   const tray = key => $('#hudTray button' + (key === 'ovo' ? '[data-act="etrOpen"][data-n="1"]' :
-    key === 'dungeon' ? '[data-act="trayOpenD"]' : '[data-act="trayOpen"][data-k="' + key + '"]'));
+    key === 'dungeon' ? '[data-act="trayOpenD"]' : key === 'divino' ? '[data-act="dvbOpen"]' : '[data-act="trayOpen"][data-k="' + key + '"]'));
   const row = key => $('#panel .bxc-btns [data-act="openChest"][data-k="' + key + '"]')?.closest('.bxc-btns');
 
   function stock(key) {
@@ -3284,6 +3792,20 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (key === 'dungeon') return all('#panel .dchest .count').reduce((s, el) => s + (Number(text(el).slice(1)) || 0), 0);
     const count = text($('.bxc-n', row(key)?.closest('.chest-card')));
     return /^x\d+$/i.test(count) ? Number(count.slice(1)) : 0;
+  }
+
+  // O dia para o diário: a curva do Poder, as somas e, na primeira vez, os avisos já guardados.
+  async function today(notes) {
+    const all = await log.read(), from = new Date().setHours(0, 0, 0, 0), day = all.filter(e => e.t >= from);
+    const sum = (kinds, count) => day.reduce((n, e) => n + (kinds.includes(e.k) ? count(e) : 0), 0);
+    const power = [...day, { t: Date.now(), power: text($('#partyBar #pbPow')) }].map(e => ({ t: e.t, v: routines.amount(e.power || '') }));
+    return {
+      notes: notes ? all.filter(e => e.k === 'note').slice(-60).reverse().map(e => ({ ...e, tab: tabOf(e.phase) })) : [],
+      power: power.filter(p => p.v > 0),
+      sums: [['baus', sum(['open'], e => e.ok ? e.n : 0), 'Baús e ovos abertos hoje'],
+        ['torre', sum(['fight'], e => e.win ? 1 : 0), 'Vitórias na Torre e nas masmorras hoje'],
+        ['mercado', sum(['buy', 'sold'], () => 1), 'Compras e vendas no Mercado hoje']]
+    };
   }
 
   // Retrato da conta para comparar o começo e o fim de uma sessão.
@@ -3304,8 +3826,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     job.paused = true;
     job.autoResume = auto;
     job.epoch++;
-    ui.paused(!auto);
-    report(auto ? 'Aguardando o jogo' : 'Revisão necessária', reason);
+    ui.mood(auto ? 'wait' : 'alert', reason);
+    report(auto ? 'Aguardando o jogo' : 'Preciso de você', reason);
   }
   function hold(reason) {
     log.fail('hold', reason, { phase: job.phase });
@@ -3313,11 +3835,11 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     throw interrupted;
   }
   // Adia só a atividade atual. O resto da sessão continua sem esperar o jogador.
-  // Com "strike", três resultados sem confirmação seguidos pedem revisão.
-  function defer(line, ms = 600000, strike = false) {
+  // Com "strike", três resultados sem confirmação seguidos pedem revisão. "fix" é a opção do painel que resolve.
+  function defer(line, ms = 600000, strike = false, fix = '') {
     if (strike && ++job.strikes >= 3) hold(line);
     log.fail('defer', line, { phase: job.phase, ms });
-    throw { defer: true, line, ms };
+    throw { defer: true, line, ms, fix };
   }
   // Tela em transição: descarta os controles antigos, espera e relê.
   function retry(reason) {
@@ -3337,7 +3859,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   function resume() {
     if (!job?.paused) return;
     if (modal() && !result() && !job.fight && !$('.cxg-full', modal())) {
-      return report('Pausado', 'Feche o aviso do jogo e clique em Continuar.');
+      return ui.mood('alert', 'Feche o aviso do jogo e clique em Continuar.');
     }
     if (job.pending && job.pending.key !== 'ovo' && !result() &&
         (job.pending.seen || stock(job.pending.key) < job.pending.before)) {
@@ -3349,8 +3871,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     job.epoch++;
     job.resumeAt = Date.now() + 450;
     if (job.pending) job.pending.deadline = Date.now() + 120000;
-    ui.paused(false);
-    report('Retomando', 'Conferindo a tela do jogo…');
+    ui.mood('on');
+    report('Retomando', 'Conferindo a tela do jogo.');
   }
   // O jogo recarrega a página sozinho quando sai uma versão nova, e isso não é um Parar. A sessão
   // que rodava há menos de 10 minutos, na mesma conta, volta assim que a equipe aparecer.
@@ -3358,7 +3880,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   const account = () => text($('#acctChip')).replace(/\d+/g, '').trim();
   function remember(j) {
     j.savedAt = Date.now();
-    chrome.storage.local.set({ session: { at: j.savedAt, account: account(), keys: j.keys,
+    chrome.storage.local.set({ session: { at: j.savedAt, since: j.startedAt, account: account(), keys: j.keys,
       remaining: j.keys.map(key => Number.isFinite(j.remaining[key]) ? j.remaining[key] : null) } });
   }
   async function restore() {
@@ -3370,7 +3892,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       // Tempo para o jogo abrir os avisos de entrada.
       await delay(5000);
       if (job || account() !== session.account) return;
-      await ui.restore(session.keys, Object.fromEntries(session.keys.map((key, n) => [key, session.remaining[n] ?? Infinity])));
+      await ui.restore(session.keys, Object.fromEntries(session.keys.map((key, n) => [key, session.remaining[n] ?? Infinity])), session.since);
       return note('A página recarregou. Sessão retomada sozinha.');
     }
   }
@@ -3379,16 +3901,13 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!j) return;
     snapshot('stop', { reason });
     log.flush();
-    if (reason === CLOSED) remember(j);
+    if (reason === CLOSED && !j.once) remember(j);
     else chrome.storage.local.remove('session');
     job = null;
-    let message = reason + ' Aberturas confirmadas: ' + j.opened + '.';
-    if (j.unverified) message += ' Sem confirmação: ' + j.unverified + '.';
-    if (j.pending || j.fight) message += ' O jogo pode terminar a ação em andamento.';
-    if (j.wins || j.sales || j.fusions || j.refines) {
-      message += ' Vitórias: ' + j.wins + ' · Combinações: ' + j.fusions + ' · Vendas: ' + j.sales + ' · Refino: ' + j.refines + '.';
-    }
-    ui.finish(message + (j.notice ? ' ' + j.notice : ''));
+    const done = reason === j.done ? '' : [[j.opened, 'baú aberto', 'baús abertos'], [j.unverified, 'sem confirmação', 'sem confirmação'], [j.wins, 'vitória', 'vitórias'],
+      [j.fusions, 'combinação', 'combinações'], [j.sales, 'venda', 'vendas'], [j.refines, 'refino', 'refinos']]
+      .filter(([n]) => n).map(([n, one, many]) => n + ' ' + (n === 1 ? one : many)).join(', ');
+    ui.finish(reason + (done && ' ' + done + '.') + (j.pending || j.fight ? ' O jogo pode terminar a ação em andamento.' : ''));
   }
 
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -3430,7 +3949,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   const kit = { $, all, text, ready, click, wait, until, go, modal, active, report, note, hold, defer, progress,
     visible, log, account };
   const routines = createRoutines(kit);
-  const tools = { ...kit, amount: routines.amount, confirmOne: routines.confirmOne };
+  const tools = { ...kit, amount: routines.amount, confirmOne: routines.confirmOne, closeEgg: routines.closeEgg, capacity: routines.capacity };
   const power = createPower();
   const gear = createGear(tools, power);
   const activities = createActivities(tools, () => growth.easy());
@@ -3470,7 +3989,36 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     return ready(one) ? { button: one, size: 1 } : null;
   }
 
+  // O Baú Divino vem de vencer um Portal: 80% Lendário, 19% Mítico. Tem tela própria, e o prêmio chega pelo Correio.
+  async function openDivine(j) {
+    await closeResult();
+    await go('jogar');
+    const chest = tray('divino'), at = Date.now();
+    // Se algo der errado, a cor descansa em vez de insistir.
+    j.cool.divino = at + 600000;
+    if (!ready(chest)) return;
+    report('Baú Divino', 'Abrindo.');
+    click(chest);
+    const card = await until(() => $('.dvb-ov .dvb-card'), 25000);
+    if (!card) {
+      if (ready($('.dvb-ov'))) click($('.dvb-ov'));
+      return note('O Baú Divino está demorando para abrir. Confiro de novo em 10 min.');
+    }
+    const prize = [text($('.dvb-what', card)), text($('.dvb-gold', card)).replace('+ ', 'e ')].filter(Boolean).join(' ');
+    j.pending = { key: 'divino', size: 1, at };
+    debit(j, 1);
+    await wait(1500);
+    click($('[data-act="dvbClose"]', card));
+    await wait(500);
+    delete j.cool.divino;
+    note('Baú Divino: ' + prize + '.', true);
+    j.due.gifts = Math.min(j.due.gifts, Date.now() + 2000);
+    j.rewards.add('item');
+    growth.arrived(j);
+  }
+
   async function openNext(j, key, left) {
+    if (key === 'divino') return openDivine(j);
     const box = result();
     if (box && !$('#cxgBtns [data-act="closeModal"]', box)) {
       report('Aguardando o jogo', 'O lote atual ainda está abrindo.');
@@ -3605,15 +4153,21 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
 
   function petNotice() {
     const n = all('#partyBar .ptc.empty[data-act="ptHero"]').length;
-    if (job.options.pets) note('Pet novo · vou equipar os melhores na próxima brecha.');
-    else if (n) note('Pet novo · ' + n + (n === 1 ? ' vaga livre.' : ' vagas livres.') + ' Use Equipar pet.');
-    else note('Pet novo · confira a aba Pets.');
+    if (job.options.pets) note('Pet novo. Coloco os melhores na próxima brecha.');
+    else if (n) note('Pet novo e ' + n + (n === 1 ? ' vaga livre.' : ' vagas livres.') + ' Use Equipar pet.');
+    else note('Pet novo. Confira a aba Pets.');
   }
   async function checkEgg(j, p) {
     const stage = $('.fu-stage.ph:not(.out)');
     const gotPet = stage && $('.fu-cap .fu-cn', stage);
     const changed = stock('ovo') < p.before;
-    const toast = all('#toasts .toast').some(t => !p.toasts.has(t) && /^Nasceu |^Ovo aberto/i.test(text(t)));
+    const fresh = all('#toasts .toast').filter(t => !p.toasts.has(t)).map(text);
+    if (!gotPet && fresh.some(line => fullKind(line) === 'pet')) {
+      j.pending = null;
+      j.full = 'pet';
+      return wait(500);
+    }
+    const toast = fresh.some(line => /^Nasc(?:eu|eram) |^Ovo aberto/i.test(line));
     if (stage) {
       if (!gotPet) return wait(350);
       if (p.stage && p.stage !== stage) return waitForScreen();
@@ -3641,6 +4195,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   function fullKind(message) {
     if (/vagas? (?:de|para mais) her[óo]i|limite de heróis/i.test(message)) return 'hero';
     if (/espaço no inventário|inventário cheio|espaço para os itens|mais itens/i.test(message)) return 'item';
+    if (/pets estão no limite/i.test(message)) return 'pet';
     return null;
   }
   // O servidor limita Azuis, Dourados e Vermelhos por hora e avisa quando libera.
@@ -3745,25 +4300,26 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     .sort((a, b) => j.due[a] - j.due[b]);
 
   // Um adiamento encerra só esta atividade e fecha as fichas que ela abriu.
-  async function attempt(run, deferred) {
+  async function attempt(run, deferred, loud) {
     try { await run(); } catch (error) {
       if (!error?.defer) throw error;
       deferred(Date.now() + error.ms);
-      if (error.line) note(error.line);
+      if (error.line) note(error.line, loud);
+      if (error.fix) ui.offer(error.line, error.fix);
       const close = $('.mclose[data-act="closeModal"]', $('.item-modal,.hm2,.mkm,.picks', modal())?.closest('#modal'));
       if (ready(close)) click(close);
     }
   }
   async function clearSpace(j) {
-    const kind = j.full;
+    const kind = j.full, eggs = kind === 'pet';
     await closeResult();
     const backlog = Object.entries(j.batch).reduce((n, [key, count]) =>
       n + (key === 'ovo' || (kind === 'hero' && key === 'dungeon') ? 0 : Math.min(count, stock(key))), 0);
-    const target = j.options.prepare && j.options.forge ? Math.max(2, Math.min(30, backlog) + 1) : 2;
+    const target = eggs ? 20 : j.options.prepare && j.options.forge ? Math.max(2, Math.min(30, backlog) + 1) : 2;
     await attempt(() => routines.makeSpace(j, kind, target), until => {
       j.full = null;
-      for (const key of j.keys) if (key !== 'ovo' && (kind === 'item' || key !== 'dungeon')) j.cool[key] = until;
-    });
+      for (const key of eggs ? ['ovo'] : j.keys) if (eggs || (key !== 'ovo' && (kind === 'item' || key !== 'dungeon'))) j.cool[key] = until;
+    }, true);
     if (j.rewards.delete('hero')) growth.arrived(j);
   }
 
@@ -3840,7 +4396,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!j.options.continuous || (!j.keys.some(key => j.remaining[key] > 0) && !Object.keys(TASKS).some(k => j.options[k]))) {
       const left = j.keys.filter(key => waiting(j, key));
       if (!result() && !modal()) await go(j.home);
-      return stop(left.length ? 'Parei com ' + left.map(nameOf).join(', ') + ' na fila.' : 'Concluído!');
+      return stop(j.once ? j.done : left.length ? 'Parei com ' + left.map(nameOf).join(', ') + ' na fila.' : 'Concluído!');
     }
     j.phase = 'ocioso';
     await closeResult();
@@ -3849,23 +4405,50 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     nextCycle(j);
     if (firstInQueue(j)) return;
     const resting = j.keys.filter(key => waiting(j, key)).map(nameOf);
-    report('Modo contínuo · ' + j.opened + ' abertos', resting.length ? 'Em espera: ' + resting.join(', ') + '.' :
-      'Aguardando novos baús, ovos ou aventuras.');
+    report('Rodando', resting.length ? 'Em espera: ' + resting.join(', ') + '.' : [growth.plan(), market.plan()].filter(Boolean).join(' ') || 'De guarda, à espera de baús, ovos e aventuras.');
     await wait(2500);
   }
 
-  function start(keys, remaining, options) {
+  // A fila funciona em Jogar e em Baús. De outra aba, vai para Jogar.
+  async function enter() {
+    const here = () => !!(playing() || panel() || result());
+    if (!here()) $('#tabs .nv[data-tab="jogar"]')?.click();
+    for (let i = 0; i < 20 && !here(); i++) await delay(200);
+    return here();
+  }
+  // Mudança feita no painel com a sessão rodando.
+  function change(keys, limits, options) {
+    const j = job;
+    if (!j || j.once) return;
+    for (const key of keys) if (limits[key] !== j.limits[key]) j.remaining[key] = limits[key];
+    // Ligou algo que abre espaço: os baús que esperavam por vaga voltam já.
+    if (['forge', 'sell', 'uncommon', 'clean'].some(id => options[id] && !j.options[id])) j.cool = {};
+    Object.assign(j, { keys, limits, options: { ...options, fuse: j.options.fuse } });
+    nextCycle(j);
+    log.add('change', { keys, options });
+  }
+  // O botão da Forja. Com a sessão rodando, ela entra na próxima brecha. Parada, abre uma só para isso, que
+  // termina sozinha. As melhores peças e pets vão para a equipe antes, para não virarem material.
+  function fuse(top, { gear, pets }) {
+    if (!job) {
+      start([], {}, { continuous: true, gear });
+      Object.assign(job, { once: true, dress: pets });
+      job.rewards.add('item');
+    }
+    job.options.fuse = top + 1;
+    job.due.fuse = 0;
+  }
+  function start(keys, remaining, options, since = Date.now()) {
     if (job) return;
     const home = playing() ? 'jogar' : 'baus';
-    const j = job = { home, options, keys, remaining, epoch: 0, opened: 0, unverified: 0, totals: {},
+    const j = job = { home, options, keys, remaining, limits: { ...remaining }, epoch: 0, opened: 0, unverified: 0, totals: {},
       rewards: new Set(), sinceUpdate: 0, full: null, wins: 0, fusions: 0, sales: 0, refines: 0,
       strikes: 0, retries: 0, refusals: 0, cool: {}, built: new Set(), chosen: new Set(), lost: new Map(), budget: routines.budget(),
-      startedAt: Date.now(), phase: 'ocioso', time: {} };
+      startedAt: since, phase: 'ocioso', time: {} };
     nextCycle(j);
     const idle = !keys.some(key => j.batch[key]);
     j.due = Object.fromEntries(Object.entries(TASKS).map(([k, task]) => [k, Date.now() + (idle ? 0 : task.first)]));
-    report('Sentinela Idle', 'Conferindo a fila…');
-    ui.stats(j);
+    report('Começando', 'Conferindo a fila.');
     snapshot('start', { version: log.version, options, keys,
       limits: Object.fromEntries(Object.entries(remaining).filter(([, n]) => Number.isFinite(n))) });
     run(j);
@@ -3882,17 +4465,16 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       if (j.paused && !j.autoResume && Date.now() - Math.max(j.pausedAt, lastTouch) > 600000) {
         j.strikes = j.retries = j.refusals = 0;
         j.autoResume = true;
-        ui.paused(false);
+        ui.mood('wait');
       }
       if (j.paused && j.autoResume) {
         if ((!modal() || (j.pending && result())) && !$('.fu-stage') && (!active() || j.fight)) resume();
         else activities.dismiss(j, lastTouch);
       }
-      if (Date.now() - (j.savedAt || 0) > 20000) remember(j);
+      if (!j.once && Date.now() - (j.savedAt || 0) > 20000) remember(j);
       if (j.paused || Date.now() < j.resumeAt) continue;
       try {
         await step(j);
-        if (job === j) ui.stats(j);
       } catch (error) {
         if (error?.defer && job === j) note(error.line);
         else if (error !== interrupted && job === j) {
@@ -3909,8 +4491,14 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     window.addEventListener(type, event => { if (event.isTrusted) lastTouch = Date.now(); }, true);
   }
   window.addEventListener('click', event => {
-    if (!job || job.paused || !event.isTrusted || event.target === ui.host) return;
-    if (!event.target.closest?.('[data-act],#modal,.fu-stage')) return;
+    if (!job || !event.isTrusted || event.target === ui.host) return;
+    // "Montar melhor equipe" não é a escolha de um herói: a equipe volta a ser conferida em seguida (evolucao.js).
+    if (event.target.closest?.('[data-act="bestTeam"]')) job.shuffled = Date.now();
+    // Ir para a fronteira ou ligar "Avançar sozinho" com a mão é pedir para a campanha andar. O clique que a própria
+    // Sentinela dá na caixa também chega aqui como se fosse da pessoa, mas sem um toque de verdade antes.
+    if (job.options.farm && (event.target.closest?.('[data-act="goFront"],.m2-node.front') ||
+      (event.target.matches?.('[data-chg="auto"]') && event.target.checked && Date.now() - lastTouch < 1000))) growth.push(job);
+    if (job.paused || !event.target.closest?.('[data-act],#modal,.fu-stage')) return;
     job.epoch++;
     job.resumeAt = Date.now() + 850;
   }, true);
