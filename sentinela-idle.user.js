@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.6.0
+// @version     2.6.1
 // @description Fila de baús e ovos, equipe, inventário e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -146,7 +146,7 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
             <label><input id="refine" type="checkbox" checked>Refinar o que mais fortalece a equipe, até +6</label>
             <small>Arma, peitoral, calça e bota Lendários ou melhores. Acima de +3 pode falhar. Usa os fragmentos e até 60% do ouro do dia.</small>
             <label><input id="vip" type="checkbox">Manter o VIP com diamantes</label>
-            <small>Compra só quando não há VIP ativo: Pacote Iniciante (10), depois 90 dias (25) ou 30 dias (10). Nada além disso.</small>
+            <small>Compra só quando não há VIP ativo: 90 dias por 25 diamantes ou, com menos saldo, 30 dias por 10. Nada além disso.</small>
             <strong>Quando faltar espaço</strong>
             <label><input id="forge" type="checkbox" checked>Combinar 4 comuns livres na Forja</label>
             <label><input id="prepare" type="checkbox" checked>Abrir espaço para até 30 baús de uma vez na Forja</label>
@@ -1506,16 +1506,16 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // O VIP dá +25% de EXP o tempo todo, mais incubadoras e soneca melhor. É o que mais rende por
   // diamante (docs/05, 8.1). Só compra sem VIP ativo, pelo preço esperado, e nunca duas vezes no prazo
   // do último, mesmo que a Loja deixe de mostrar que ele está valendo.
-  const PLANS = { starter: { price: 10, days: 7, name: 'Pacote Iniciante, com VIP de 7 dias' }, vip90: { price: 25, days: 90, name: 'VIP de 90 dias' },
-    vip: { price: 10, days: 30, name: 'VIP de 30 dias' } };
+  const PLANS = { vip90: { price: 25, days: 90, name: 'VIP de 90 dias' }, vip: { price: 10, days: 30, name: 'VIP de 30 dias' } };
   const DAY = 24 * 60 * 60000;
   async function vip(j) {
     const { bought } = await chrome.storage.local.get('bought');
     if (bought?.account === account() && Date.now() < bought.until) return 6 * HOUR;
     await go('loja');
-    const every = await until(() => $('#panel [data-act="shTab"][data-k="all"]'), 4000);
-    if (ready(every) && !every.matches('.on')) { click(every); await wait(500); }
-    const card = await until(() => $('#panel .vipc'), 6000);
+    // A aba "Tudo" da Loja mostra só um resumo e esconde os cartões.
+    const tab = await until(() => $('#panel [data-act="shTab"][data-k="vip"]'), 6000);
+    if (ready(tab) && !tab.matches('.on')) { click(tab); await wait(500); }
+    const card = await until(() => all('#panel .vipc').find(el => el.getClientRects().length), 6000);
     if (!card) return HOUR;
     if (card.matches('.on')) return 6 * HOUR;
     const button = k => $('#panel [data-act="shopBuy"][data-k="' + k + '"]');
