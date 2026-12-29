@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.10
+// @version     2.7.11
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -130,11 +130,13 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
           <div id="options">
             <label><input id="continuous" type="checkbox" checked>Modo contínuo · aguardar novos baús e ovos</label>
             <strong>Equipe</strong>
-            <label><input id="builds" type="checkbox" checked>Usar a build de Mapa recomendada pelo jogo</label>
+            <label><input id="builds" type="checkbox" checked>Usar a build do jogo que mais rende em cada herói</label>
             <label><input id="team" type="checkbox" checked>Trocar por heróis da reserva que rendem mais</label>
             <small>Projeta 14 dias no ritmo de EXP da conta e passa itens e pet. Quem entra em nível baixo derruba o Poder por algumas horas.</small>
             <label><input id="tiers" type="checkbox" checked>Aceitar herói de raridade menor quando ele cresce mais</label>
             <small>Comum e Incomum gastam bem menos EXP por nível. Com EXP alta, passam um Mítico em poucos dias.</small>
+            <label><input id="amps" type="checkbox" checked>Usar Amplificadores no lugar de tanque e curandeiro</label>
+            <small>Repetindo chefe, quase ninguém se machuca. Elyon, Ellie e Seraphine fortalecem os três DPS desde o nível 1.</small>
             <label><input id="gear" type="checkbox" checked>Equipar melhores itens após mudanças</label>
             <label><input id="pets" type="checkbox" checked>Chocar Ovos Raros e equipar os melhores pets</label>
             <strong>Campanha</strong>
@@ -684,10 +686,18 @@ function createPower() {
     const pick = (i, used) => i === table.length ? 0 : Math.max(...table[i].map((value, k) => used.includes(k) ? -Infinity : value + pick(i + 1, [...used, k])));
     return pick(0, []);
   };
+  // Amplificador vale pelo que soma aos outros, e o número Poder quase não mostra isso. Medido em sete dias no
+  // motor do jogo: qualquer um no lugar do tanque ou do curandeiro dá perto de 1,7 vez o Poder. Entre eles contam
+  // o Suporte, que é a força dos bônus, e a Velocidade de Movimento, porque a equipe anda na média das cinco. A
+  // raridade pesa pouco: a menor sobe mais níveis (docs/10).
+  const EASE = [0.04, 0.03, 0, 0.01, 0, 0.01, 0.09, 0.13, 0.18];
+  const lift = h => h.role !== 'Amplificador' ? 0 :
+    0.37 + 0.0021 * h.base.sup + 0.0016 * h.base.ms + EASE[h.rank] - (h.name === 'Seraphine' ? 0.07 : 0);
   function swapGain(heroes, kits, out, hero, rate) {
     const seats = heroes.map((_, i) => i).filter(i => i === out || heroes[i].role === hero.role);
     return over(rate, exp => {
       const later = h => {
+        if (h.role === 'Amplificador') return () => 0;
         const grown = { ...h, level: levelAfter(h, exp) };
         return i => powerOf(grown, Object.values(kits[i]).filter(Boolean));
       };
@@ -695,7 +705,7 @@ function createPower() {
       const table = seats.map(i => seats.map(later(heroes[i])));
       const now = rest + deal(table);
       table[seats.indexOf(out)] = seats.map(later(hero));
-      return Math.log((rest + deal(table)) / now);
+      return Math.log((rest + deal(table)) / now) + lift(hero) - lift(heroes[out]);
     });
   }
   // Quantas vezes o Poder de quem sai, com as mesmas peças, daqui a alguns dias.
@@ -1385,7 +1395,7 @@ function createGear({ $, all, text, ready, click, wait, until, go, modal, report
 // Builds, pets, presentes, masmorras e Torre. Só interage pela interface.
 // Cada rotina devolve em quantos milissegundos quer ser chamada de novo.
 function createActivities({ $, all, text, ready, click, wait, until, go, modal, active, report, note, defer,
-  progress, visible, amount, log }) {
+  progress, visible, amount, log }, easy) {
   const MIN = 60000, HOUR = 60 * MIN;
   const valueOf = (selector, root) => text($(selector, root));
   const badge = tab => $('#tabs .nv[data-tab="' + tab + '"] .tb');
@@ -1396,39 +1406,45 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
 
   // docs/01, "Builds recomendadas": as habilidades padrão perdem até 65% de dano no
   // mapa. Com a build ativa, "Equipar melhores" também passa a respeitar o conjunto.
+  // Repetindo chefe, a build de Chefes rende de 2% a 7% mais nestes heróis, e com Isa e Zora a equipe ainda vence
+  // de um a dois mundos a mais. Nos outros, a de Mapa é igual ou melhor. A Elyon de Chefes protege menos, então
+  // espera a campanha folgada (docs/10).
+  const CHIEF = ['Aeron', 'Seraphine', 'Isa', 'Zora', 'Corrupt'];
+  const styleOf = (name, j) => j.options.farm && (CHIEF.includes(name) || (name === 'Elyon' && easy())) ? 'boss' : 'map';
   async function builds(j) {
     await go('jogar');
     const party = all('#partyBar .pcard[data-act="hero"]').map(el => el.dataset.id).filter(Boolean);
-    let applied = 0;
-    for (const key of party.filter(k => !j.built.has(k))) {
+    const applied = { map: 0, boss: 0 };
+    for (const key of party) {
       const card = $('#partyBar .pcard[data-act="hero"][data-id="' + key + '"]');
-      if (!ready(card)) continue;
+      const style = styleOf(card?.title.split(' · ')[0], j);
+      if (!ready(card) || j.built.has(key + style)) continue;
       report('Builds', 'Conferindo as habilidades da equipe.');
       click(card);
       const sheet = await until(() => $('.hm2', modal()), 4000);
       if (!sheet) defer('A ficha do herói não abriu.', 10 * MIN);
       await wait(350);
-      const map = $('.rb-map', modal());
-      // Outra build ativa foi escolha do jogador. Não troca.
+      const build = $('.rb-' + style, modal());
+      // Outra build ativa foi escolha do jogador. Não troca. A de Mapa também é a que as versões antigas aplicavam.
       const chosen = $('.rb-c.on', modal());
-      const button = $('[data-act="bldUse"][data-k="map"][data-id="' + key + '"]', map);
-      if (map && !chosen && ready(button)) {
+      const button = $('[data-act="bldUse"][data-k="' + style + '"][data-id="' + key + '"]', build);
+      if (build && (!chosen || (style === 'boss' && chosen.matches('.rb-map'))) && ready(button)) {
         click(button);
-        if (!await until(() => $('.rb-map.on', modal()), 4000)) defer('Build sem confirmação na ficha.', 10 * MIN);
-        applied++;
+        if (!await until(() => $('.rb-' + style + '.on', modal()), 4000)) defer('Build sem confirmação na ficha.', 10 * MIN);
+        applied[style]++;
       }
-      j.built.add(key);
+      j.built.add(key + style);
       const close = $('.mclose[data-act="closeModal"]', modal());
       if (ready(close)) click(close);
       await wait(350);
     }
-    if (applied) {
+    if (applied.map + applied.boss) {
       // Itens e pets são escolhidos pela build ativa.
       j.rewards.add('item');
       j.petsAt = null;
       j.due.pets = Date.now();
       progress();
-      note('Build de Mapa aplicada em ' + applied + (applied === 1 ? ' herói.' : ' heróis.'));
+      note([['Mapa', applied.map], ['Chefes', applied.boss]].filter(([, n]) => n).map(([kind, n]) => 'Build de ' + kind + ' aplicada em ' + n + (n === 1 ? ' herói.' : ' heróis.')).join(' '));
     }
     return 6 * HOUR;
   }
@@ -1567,16 +1583,22 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
   }
 
   // docs/06, 6.4: só participar já dá 5 Fragmentos da Hidra. Curandeiro pontua em Cura, Escudo e Apoio, e o
-  // herói inscrito continua jogando normalmente.
+  // herói inscrito continua jogando normalmente. Pode ser alguém da reserva.
+  const HEALERS = ['Isa', 'Mirelle', 'Zora'];
   async function hydra(j) {
     await go('worldboss');
     const pick = await until(() => $('#panel [data-act="abyPick"]'), 6000);
     if ($('#panel .aby-mine')) { j.hydraDay = day(); return; }
-    const party = all('#partyBar .pcard').filter(el => el.dataset.id), healer = party.find(el => el.title.split(' · ')[2] === 'Curandeiro') || party[0];
-    if (!ready(pick) || !healer) return;
+    if (!ready(pick)) return;
     report('Hidra', 'Inscrevendo um herói na luta das 21h.');
     click(pick);
-    const choice = await until(() => $('[data-act="abyJoin"][data-h="' + healer.dataset.id + '"]', modal() || null), 5000);
+    await until(() => $('[data-act="abyJoin"]', modal() || null), 5000);
+    // "Isa nv. 94": o curandeiro de maior nível ou, sem nenhum, o herói de maior nível.
+    const options = all('[data-act="abyJoin"]', modal() || document).filter(ready).map(el => {
+      const [, name, level] = $('small', el)?.firstChild.textContent.match(/^(\S+) nv\. (\d+)/) || [];
+      return { el, name, level: Number(level) || 0 };
+    });
+    const healer = options.sort((a, b) => HEALERS.includes(b.name) - HEALERS.includes(a.name) || b.level - a.level)[0], choice = healer?.el;
     if (!ready(choice)) {
       const close = $('[data-act="closeModal"]', modal() || null);
       if (ready(close)) click(close);
@@ -1586,7 +1608,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     if (!await until(() => $('#panel .aby-mine'), 30000)) defer('Inscrição na Hidra sem confirmação. Tento de novo em 10 min.', 10 * MIN, true);
     j.hydraDay = day();
     progress();
-    note('Hidra: ' + healer.title.split(' · ')[0] + ' está na luta de hoje, às 21h05. O prêmio chega pelo Correio.');
+    note('Hidra: ' + healer.name + ' está na luta de hoje, às 21h05. O prêmio chega pelo Correio.');
   }
 
   // Loja do Abismo: moedas da Torre e da Hidra, que só servem ali. Primeiro os boosts de EXP do dia, que rendem
@@ -1814,10 +1836,9 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   const CEILING = [60, 70, 80, 90, 100, 100, 100, 120, 150];
   const EDGE = [0.8, 0.85, 0.9, 0.95, 0.98, 1, 1.25, 1.5, 1.7];
   const future = h => EDGE[h.rank] * (CEILING[h.rank] * h.potential / 100 + 30);
-  // Vantagem mínima para entrar: 15% vindo do nível 1, porque leva dias para alcançar o titular, e menos
-  // quanto mais perto do Poder dele. Trocar a função mexe na equipe toda e pede mais 25%. A melhor equipe
-  // tem um tanque, um curandeiro e três DPS: com a mesma força, o terceiro DPS rende de 13% a 27% mais EXP
-  // que um Supressor ou Amplificador. Por isso vaga de DPS só vai para outro DPS.
+  // Sem a leitura das peças, ou com os Amplificadores desligados: tanque, curandeiro e três DPS. Vantagem mínima
+  // para entrar: 15% vindo do nível 1, porque leva dias para alcançar o titular, e menos quanto mais perto do
+  // Poder dele. Trocar a função mexe na equipe toda e pede mais 25%.
   const HELPER = ['Supressor', 'Amplificador'];
   const third = (hero, out) => hero.role === 'DPS' && HELPER.includes(out.role);
   const needed = (hero, out) => (hero.role === out.role ? 1 : third(hero, out) ? 0.75 : 1.25) *
@@ -1829,6 +1850,13 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   const CARRY = 0.65;
   const BASIC = ['Tanque', 'DPS', 'Curandeiro'];
   const covered = (party, role) => party.some(m => m.role === role);
+  // A equipe que mais cresce repetindo chefe: três DPS e dois Amplificadores, sem tanque nem curandeiro. Nos
+  // chefes que mais rendem quase ninguém se machuca, e o bônus em % dos Amplificadores vale desde o nível 1.
+  // Em sete dias no motor do jogo, com contas de 6 mil a 400 mil de Poder: de 1,8 a 3 vezes o Poder e a
+  // fronteira mais longe. Torre e masmorra empatam em dois dias (docs/10).
+  const GROW = ['DPS', 'Amplificador'], INSTEAD = { Tanque: 'um tanque', Curandeiro: 'um curandeiro', Supressor: 'um Supressor' };
+  const boosted = j => !!j.options.amps && !!j.scene;
+  const replaces = (j, hero, out) => boosted(j) && GROW.includes(hero.role) && !GROW.includes(out.role);
   const rankOf = el => Number(el.className.match(/\br(\d)\b/)?.[1]);
   const label = h => h.name + ' ' + RARITY[h.rank] + ' (potencial ' + h.potential + (h.level > 20 ? ', nível ' + h.level : '') + ')';
   const slots = () => all('#partyBar .pcard');
@@ -1873,26 +1901,32 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // quatro mundos e vários andares da Torre a mais.
   const EASY = 0.35, SOON = 1.3;
   const easy = () => !!wall && wall.share <= EASY;
-  const seasoned = list => { const top = Math.max(...list.map(m => m.level || 0)); return list.every(m => m.role === 'DPS' || (m.level || 0) >= top * 0.6); };
+  const seasoned = list => { const top = Math.max(...list.map(m => m.level || 0)); return list.every(m => GROW.includes(m.role) || (m.level || 0) >= top * 0.6); };
 
   // A equipe não repete personagem e mantém ao menos um de cada função básica.
   function nextMove(j, party, reserve) {
+    const free = boosted(j), basic = free ? ['DPS'] : BASIC, count = role => party.filter(m => m.role === role).length;
+    const short = h => free && GROW.includes(h.role) && count(h.role) < (h.role === 'DPS' ? 3 : 2);
     const strongest = m => Math.max(m.power, ...reserve.filter(h => h.role === m.role && h.power > 0).map(h => h.power));
     const full = sum(party.map(strongest)), now = sum(party.map(m => m.power));
-    const lacking = h => BASIC.includes(h.role) && !covered(party, h.role);
+    const lacking = h => basic.includes(h.role) && !covered(party, h.role);
     const fresh = reserve.filter(h => !party.some(m => m.name === h.name))
-      .sort((a, b) => lacking(b) - lacking(a) || b.rank - a.rank || future(b) - future(a));
+      .sort((a, b) => lacking(b) - lacking(a) || short(b) - short(a) || b.rank - a.rank || future(b) - future(a));
     if (party.length < 5 && fresh.length) return { hero: fresh[0] };
     let best = null;
     for (const out of party.filter(m => !j.chosen.has(m.id))) {
       const others = party.filter(m => m !== out);
       for (const hero of reserve) {
-        if (others.some(m => m.name === hero.name) || (BASIC.includes(out.role) && !covered([...others, hero], out.role))) continue;
-        if (out.role === 'DPS' && hero.role !== 'DPS' && !lacking(hero)) continue;
-        const carried = now - out.power + hero.power >= full * CARRY, shooter = hero.role === 'DPS' && (out.role === 'DPS' || third(hero, out));
+        if (others.some(m => m.name === hero.name) || (basic.includes(out.role) && !covered([...others, hero], out.role))) continue;
+        const same = hero.role === out.role;
+        // Entre DPS e Amplificador, só troca de função o que passa de três DPS ou falta para chegar neles.
+        if (free ? !same && !replaces(j, hero, out) && (!GROW.includes(hero.role) || (hero.role === 'DPS') === (count('DPS') >= 3) || (hero.role !== 'DPS' && count('DPS') < 4)) :
+          out.role === 'DPS' && hero.role !== 'DPS' && !lacking(hero)) continue;
+        const carried = now - out.power + hero.power >= full * CARRY;
+        const shooter = free ? GROW.includes(hero.role) : hero.role === 'DPS' && (same || third(hero, out));
         let gain, better, cheap = false;
         if (j.scene && shooter) {
-          if (!carried || (!j.options.tiers && hero.rank < out.rank)) continue;
+          if (!carried || (!j.options.tiers && hero.rank < out.rank && (same || hero.role === 'DPS'))) continue;
           gain = forecast(j, hero, out);
           better = gain >= WORTH;
         } else {
@@ -1969,7 +2003,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
         continue;
       }
       const line = label(hero) + (out ? ' no lugar de ' + label(out) : ' na vaga livre') + '.';
-      const later = shooter && formula.ratioAfter(hero, j.scene.crew.find(h => h.id === out.id), j.scene.kits[j.scene.crew.findIndex(h => h.id === out.id)], j.scene.rate, HORIZON);
+      const later = shooter && hero.role === out.role && hero.role !== 'Amplificador' && formula.ratioAfter(hero, j.scene.crew.find(h => h.id === out.id), j.scene.kits[j.scene.crew.findIndex(h => h.id === out.id)], j.scene.rate, HORIZON);
       report('Equipe', line);
       await enlist(hero, out);
       const slot = out ? out.slot : [0, 1, 2, 3, 4].find(i => !party.some(m => m.slot === i));
@@ -1986,7 +2020,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       changed(j);
       note('Entrou ' + line + (hero.power < out?.power ? ' O Poder cai até ele subir de nível.' : '') +
         (later > 1 ? ' Em ' + HORIZON + ' dias deve ter ' + later.toFixed(1).replace('.', ',') + ' vezes o Poder de quem saiu' +
-          (hero.rank < out.rank ? ', porque raridade menor gasta menos EXP por nível.' : '.') : ''));
+          (hero.rank < out.rank ? ', porque raridade menor gasta menos EXP por nível.' : '.') : '') +
+        (hero.role === 'Amplificador' && INSTEAD[out?.role] ? ' Os bônus dele valem para a equipe toda e, nos chefes repetidos, rendem mais que ' + INSTEAD[out.role] + '.' : ''));
     }
     // Vaga preenchida muda a conta inteira: relê tudo antes de seguir.
     const again = j.scene && j.scene.crew.length !== party.length;
@@ -2008,7 +2043,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const out = party.find(m => m.id === wanted.out);
     // Se a equipe ainda não aguenta a troca, ele espera na reserva, com cadeado (guard).
     const now = sum(party.map(m => m.power)), early = hero && out && (now - out.power + hero.power < now * CARRY ||
-      (out.role !== 'DPS' && !seasoned(party.filter(m => m !== out))));
+      (!GROW.includes(hero.role) && !seasoned(party.filter(m => m !== out))));
     if ((hero && !early) || Date.now() - wanted.at > 72 * HOUR) await chrome.storage.local.remove('recruit');
     return hero && out && !early && !party.some(m => m !== out && m.name === hero.name) ? { hero, out } : null;
   }
@@ -2021,8 +2056,9 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const best = {}, names = crew.map(h => h.name);
     for (const hero of bench().filter(h => !h.busy)) {
       for (const out of crew) {
-        if (hero.role !== out.role || (names.includes(hero.name) && hero.name !== out.name)) continue;
-        if (hero.rank < out.rank && !(j.options.tiers && (hero.role === 'DPS' || easy()))) continue;
+        const same = hero.role === out.role;
+        if (!(same || replaces(j, hero, out)) || (names.includes(hero.name) && hero.name !== out.name)) continue;
+        if (same && hero.rank < out.rank && !(j.options.tiers && ((boosted(j) ? GROW : ['DPS']).includes(hero.role) || easy()))) continue;
         best[hero.role] = Math.max(best[hero.role] || 0, forecast(j, hero, out));
       }
     }
@@ -2051,8 +2087,10 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     }
     // E o melhor de cada função de apoio que um dia passaria o titular.
     if (j.options.tiers) for (const out of party.filter(m => m.role !== 'DPS')) {
-      const next = reserve.filter(h => h.role === out.role && !h.busy && !party.some(m => m !== out && m.name === h.name) && seat(j, h, out, 3) >= SOON)
-        .sort((a, b) => seat(j, b, out, 7) - seat(j, a, out, 7))[0];
+      const passes = h => boosted(j) && h.role === 'Amplificador' ? forecast(j, h, out) >= WORTH : seat(j, h, out, 3) >= SOON;
+      const worth = h => boosted(j) && h.role === 'Amplificador' ? forecast(j, h, out) : seat(j, h, out, 7);
+      const next = reserve.filter(h => h.role === out.role && !h.busy && !party.some(m => m !== out && m.name === h.name) && passes(h))
+        .sort((a, b) => worth(b) - worth(a))[0];
       if (next) queue.push(next);
     }
     const wanted = new Set(queue.map(h => h.id)), mine = new Set(guarded);
@@ -2079,8 +2117,11 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const copies = name => [...party, ...reserve].filter(h => h.name === name).length;
     // DPS que renderia mais que um titular fica, a não ser que três melhores já esperem na fila.
     const gainOf = h => Math.max(...party.filter(m => m.role === 'DPS').map(m => forecast(j, h, m)));
+    // Sem ninguém da função na equipe, o mais forte dela também fica, para o dia em que fizer falta.
     const useful = h => j.scene && h.role === 'DPS' ? gainOf(h) >= WORTH && reserve.filter(o => o.lock && o.role === 'DPS' && gainOf(o) > gainOf(h)).length < 3 :
-      party.some(m => m.role === h.role && h.rank >= m.rank && future(h) >= future(m) && (!j.scene || seat(j, h, m, 7) >= 1));
+      BASIC.includes(h.role) && !covered(party, h.role) ? !reserve.some(o => o.role === h.role && o.power > h.power) :
+      party.some(m => m.role === h.role && (boosted(j) && h.role === 'Amplificador' ? forecast(j, h, m) >= WORTH :
+        h.rank >= m.rank && future(h) >= future(m) && (!j.scene || seat(j, h, m, 7) >= 1)));
     const taken = new Map();
     return reserve.filter(h => h.rank >= 3 && !h.busy && !h.kept && !h.lock && !useful(h)).sort((a, b) => a.rank - b.rank || a.power - b.power)
       .filter(h => {
@@ -2111,7 +2152,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   }
   // Diz por que um herói mais raro ficou na reserva, uma vez por sessão.
   function explain(j, party, reserve) {
-    const kept = party.filter(out => !j.scene || out.role !== 'DPS').flatMap(out => reserve.filter(h => h.role === out.role && h.rank > out.rank &&
+    const kept = party.filter(out => !j.scene || !(boosted(j) ? GROW : ['DPS']).includes(out.role)).flatMap(out => reserve.filter(h => h.role === out.role && h.rank > out.rank &&
       !party.some(m => m !== out && m.name === h.name)).map(hero => ({ hero, out, gain: future(hero) / future(out) })))
       .filter(k => k.gain < needed(k.hero, k.out)).sort((a, b) => b.hero.rank - a.hero.rank || b.gain - a.gain)[0];
     if (!kept || j.kept === kept.hero.id) return;
@@ -2829,7 +2870,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await wait(120);
   }
-  async function scan({ kind, mode, cur, rank, pages }) {
+  async function scan({ kind, mode, cur, rank, pages, name }) {
     await enter('buy');
     const extra = ['slot', 'role', 'stat', 'pot', 'lv'].some(key => $('#panel select[data-chg="mkF"][data-k="' + key + '"]')?.value);
     if (extra || $('#panel input[data-inp="mkq"]')?.value) { click($('#panel [data-act="mkClear"]')); await free(); }
@@ -2841,7 +2882,14 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     await filter('r', rank);
     await filter('cur', cur);
     await filter('mode', mode);
-    await filter('sort', kind === 'frag' ? 'pf' : mode === 'auc' ? 'end' : 'new');
+    await filter('sort', kind === 'frag' ? 'pf' : mode === 'auc' ? 'end' : name ? 'pa' : 'new');
+    // A busca por nome é a única que traz do servidor todos os anúncios de um herói.
+    if (name) {
+      const field = $('#panel input[data-inp="mkq"]');
+      field.value = name;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(250);
+    }
     if (ready(refresh())) click(refresh());
     await settled(asked + 400);
     for (let i = 0; i < pages; i++) {
@@ -2891,15 +2939,19 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
 
   // Cada diamante precisa render ao menos 0,5% do Poder da equipe, contando os próximos 14 dias. Abaixo
   // disso, guardar para uma oferta melhor rende mais. Ouro parado segue a mesma régua.
-  const WORTH = 0.005, SMALL = 0.0025;
+  // OTHER é o que o mesmo diamante renderia em fragmentos.
+  const WORTH = 0.005, SMALL = 0.0025, OTHER = 0.015;
   const cost = (o, price = o.price) => o.cur === 'dia' ? price : price / GOLD;
-  function gainOf(o, { team, shop, rate, tiers, easy, pets, home = {} }) {
+  const GROW = ['DPS', 'Amplificador'], AMPS = ['Elyon', 'Ellie', 'Seraphine'];
+  function gainOf(o, { team, shop, rate, tiers, amps, easy, pets, home = {} }) {
     if (o.kind === 'item') return { gain: shop.gain(o) };
     if (o.kind === 'pet') return { gain: pets.gain(o.pet) };
     // Personagem repetido só entra no lugar da própria cópia.
     const twin = team.findIndex(h => h.name === o.name);
     // Raridade menor cresce mais (evolucao.js). Tanque e curandeiro novatos só com a campanha folgada.
-    const outs = team.map((h, i) => i).filter(i => team[i].role === o.role && (twin < 0 || i === twin) && ((tiers && (o.role === 'DPS' || easy)) || o.rank >= team[i].rank));
+    // Com os Amplificadores ligados, eles e os DPS também entram no lugar de tanque, curandeiro e Supressor.
+    const outs = team.map((h, i) => i).filter(i => (twin < 0 || i === twin) && (team[i].role === o.role ?
+      (tiers && (o.role === 'DPS' || (amps && o.role === 'Amplificador') || easy)) || o.rank >= team[i].rank : amps && GROW.includes(o.role) && !GROW.includes(team[i].role)));
     const best = outs.map(i => ({ gain: power.swapGain(team, shop.kits, i, o, rate), out: team[i] })).sort((a, b) => b.gain - a.gain)[0];
     return best ? { ...best, gain: best.gain - (home[o.role] || 0) } : { gain: -1 };
   }
@@ -2998,7 +3050,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const rate = j.rate = figure(valueOf('.xpm b')) || j.rate || 0;
     if (!rate && $('.xpm b')) return 5 * MIN;
     const { team } = snapshot, shop = power.workshop(team, snapshot.items.filter(item => item.reach));
-    const place = { team, shop, rate: rate || 1000, tiers: j.options.tiers, easy: growth.easy() };
+    const place = { team, shop, rate: rate || 1000, tiers: j.options.tiers, amps: j.options.amps, easy: growth.easy() };
     if (j.options.team) place.home = await growth.atHome(j, place);
     if (j.options.pets) place.pets = await petsOf(place);
     await enter('buy');
@@ -3009,31 +3061,39 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     if (money.dia >= 1) rounds.push({ kind: 'item', cur: 'dia', rank: Math.max(4, Math.min(5, worst + 1)), pages: 7 }, { kind: 'hero', cur: 'dia', rank: '', pages: 5 });
     if (money.gold >= 100000) rounds.push({ kind: 'item', cur: 'gold', rank: Math.min(5, Math.max(3, worst + 1)), pages: 4 }, { kind: 'hero', cur: 'gold', rank: '', pages: 4 });
     if (money.dia >= 1) rounds.push({ kind: 'pet', cur: 'dia', rank: 3, pages: 3 });
-    const bought = [], allowed = kind => ({ hero: j.options.team, item: j.options.gear, pet: place.pets })[kind];
-    let best = null;
-    // Fragmento que rende o dobro do mínimo vem antes de tudo. Os outros só com o que sobrar.
-    bought.push(...await fragments(j, place, money, WORTH * 2));
-    for (const round of rounds.filter(({ kind }) => allowed(kind))) {
-      const seen = await scan({ ...round, mode: 'fix' });
-      if (round.kind === 'hero') learn(round.cur, seen);
+    // Amplificador bom rende mais que qualquer outra compra e custa pouco, então vem primeiro.
+    if (place.amps) rounds.unshift({ kind: 'hero', cur: money.dia < 1 ? 'gold' : money.gold < 100000 ? 'dia' : '', rank: '', pages: 1, names: AMPS });
+    const bought = [], allowed = kind => ({ hero: j.options.team && !bought.some(o => o.kind === 'hero'), item: j.options.gear, pet: place.pets })[kind];
+    let best = null, fragged = false;
+    for (const round of rounds) {
+      // Fragmento que rende o dobro do mínimo vem antes do resto. Os outros só com o que sobrar.
+      if (!round.names && !fragged) { fragged = true; bought.push(...await fragments(j, place, money, WORTH * 2)); }
+      if (!allowed(round.kind)) continue;
+      const { names, ...where } = round, look = name => scan({ ...where, name, mode: 'fix' }), seen = [];
+      for (const name of names || ['']) seen.push(...await look(name));
+      let shown = names?.at(-1);
+      if (round.kind === 'hero' && !names) learn(round.cur, seen);
       const priced = o => {
         const { gain, out } = gainOf(o, place);
-        return { ...o, gain, out, ratio: gain / cost(o) * (o.sealed ? 1.15 : 1) };
+        return { ...o, gain, out, rent: OTHER * cost(o), ratio: gain / cost(o) * (o.sealed ? 1.15 : 1) };
       };
       let list = seen.map(priced).filter(o => o.gain > 0).sort((a, b) => b.ratio - a.ratio).slice(0, 80);
       if (list[0] && !(best?.ratio >= list[0].ratio)) best = list[0];
       log.add('scan', { ...round, seen: seen.length, top: list[0] && { name: label(list[0]), price: list[0].price, gain: Math.round(list[0].gain * 1e4) / 1e4 } });
       for (let i = 0; i < 12 && list.length; i++) {
-        const pick = list.find(o => o.price <= money[o.cur] && o.ratio >= WORTH && o.gain >= SMALL);
+        const fits = list.filter(o => o.price <= money[o.cur] && o.ratio >= WORTH && o.gain >= SMALL);
+        // Só um herói ocupa a vaga, então vale o maior ganho já descontado o preço, e não o mais barato.
+        const pick = round.kind === 'hero' ? fits.sort((a, b) => b.gain - b.rent - (a.gain - a.rent))[0] : fits[0];
         if (!pick) break;
         list = list.filter(o => o !== pick);
+        if (names && pick.name !== shown) { await look(pick.name); shown = pick.name; }
         const before = wallet(pick.cur);
         if (!await buyOne(pick)) continue;
         money[pick.cur] -= pick.price;
         progress();
         log.add('buy', { key: label(pick), price: pick.price, cur: pick.cur, gain: Math.round(pick.gain * 1e4) / 1e4, before, after: wallet(pick.cur) });
         note('Comprado no Mercado: ' + (pick.kind === 'pet' ? 'pet ' : '') + label(pick) + ' por ' + show(pick.price) + ' ' + (pick.price === 1 ? 'diamante' : currency(pick.cur)) +
-          ' (+' + (pick.gain * 100).toFixed(1).replace('.', ',') + '% de Poder' + (pick.pet?.teamExp ? ' em 14 dias).' : ').'));
+          ' (+' + (pick.gain * 100).toFixed(1).replace('.', ',') + '% de Poder' + (pick.pet?.teamExp ? ' em 14 dias).' : pick.kind === 'hero' ? ' nos próximos dias).' : ').'));
         bought.push(pick);
         if (pick.kind === 'hero') { await growth.recruit(j, pick); break; }
         if (pick.kind === 'pet') {
@@ -3089,8 +3149,10 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       const seen = await scan({ kind, cur: '', rank: 5, mode: 'auc', pages: 5 });
       const open = seen.filter(o => o.left <= NEAR).map(o => {
         const { gain, out } = gainOf(o, place), next = o.top ? Math.max(o.price + 1, Math.ceil(o.price * 1.05)) : o.price;
-        // O teto deixa 20% de folga sobre o que a mesma melhora valeria em compra direta.
-        return { ...o, gain, out, next, worth: gain / (WORTH * 1.2) * (o.cur === 'dia' ? 1 : GOLD) };
+        // O teto deixa 20% de folga sobre o que a mesma melhora valeria em compra direta. Amplificador bom sempre
+        // aparece barato, então não entra em disputa.
+        const worth = Math.min(gain / (WORTH * 1.2), o.role === 'Amplificador' ? 4 : Infinity) * (o.cur === 'dia' ? 1 : o.role === 'Amplificador' ? GOLD / 8 : GOLD);
+        return { ...o, gain, out, next, worth };
       }).filter(o => o.gain >= SMALL * 2 && o.next <= Math.min(o.worth, money[o.cur])).sort((a, b) => b.gain / cost(b, b.next) - a.gain / cost(a, a.next));
       log.add('scan', { kind: 'auc ' + kind, seen: seen.length, open: open.length, top: open[0] && { name: label(open[0]), next: open[0].next, gain: Math.round(open[0].gain * 1e4) / 1e4 } });
       for (const o of open.slice(0, 8)) {
@@ -3351,7 +3413,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   const tools = { ...kit, amount: routines.amount, confirmOne: routines.confirmOne };
   const power = createPower();
   const gear = createGear(tools, power);
-  const activities = createActivities(tools);
+  const activities = createActivities(tools, () => growth.easy());
   const growth = createGrowth(tools, power, gear);
   const market = createMarket(tools, power, gear, growth, routines);
   const hasTab = tab => ready($('#tabs .nv[data-tab="' + tab + '"]'));
