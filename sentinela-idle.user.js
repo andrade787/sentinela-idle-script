@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.8.2
+// @version     2.8.3
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -3122,7 +3122,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     return [...items, ...heroes].map(g => {
       const tried = memory.tries[signature(g)], quote = memory.quotes[group(g)];
       const fresh = quote && Date.now() - quote.at < DAY;
-      return { ...g, tried, value: fresh ? worthOf(quote) * (0.6 + g.grade * 0.5) : guess(g) };
+      return { ...g, tried, fresh, value: fresh ? worthOf(quote) * (0.6 + g.grade * 0.5) : guess(g) };
     }).filter(g => !(g.tried?.done) && g.value >= 0.05).sort((a, b) => b.value - a.value);
   }
 
@@ -3179,9 +3179,13 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   function priceOf(quote, g, cur) {
     const { sold, ask } = quote || {}, cut = 0.75 ** (g.tried?.n || 0);
     // O "à venda agora" separa herói por potencial, e não por nível: um nível 1 por 1 diamante não compete com um 74
-    // que vende por 16. Treinado pede o que pedem hoje no nível dele, entre a metade e o meio das vendas parecidas.
+    // que vendeu por 16. As vendas olham 30 dias de preços caindo, então o treinado fica no meio do caminho entre elas
+    // e o que pedem hoje no nível dele.
     const trained = g.kind === 'hero' && g.level >= 30;
-    if (trained && sold?.near) return Math.min(sold.med, Math.max(usual(g, cur) || sold.med, Math.ceil(sold.med / 2))) * cut;
+    if (trained && sold?.near) {
+      const today = usual(g, cur) || ask?.min;
+      return Math.min(sold.med, today ? Math.sqrt(today * sold.med) : sold.med) * cut;
+    }
     if (g.kind === 'hero' && !sold?.near) return (ask?.n >= 3 && !trained ? ask.min : heroPrice(g, cur, sold?.med)) * cut;
     if (!sold && !(ask?.n >= 3)) return 0;
     let price = !sold ? ask.min : g.grade > 0.85 ? sold.hi : g.grade < 0.6 ? Math.min(sold.med, sold.lo * 1.2) : sold.med;
@@ -3319,7 +3323,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   }
   // Vagas cheias com uma peça bem mais valiosa esperando: ela entra no lugar do anúncio mais fraco.
   async function evict(ads, goods) {
-    const weak = ads.filter(ad => ad.key && ad.age >= 4).map(ad => ({ ...ad, value: ad.cur === 'dia' ? ad.price : ad.price / GOLD })).sort((a, b) => a.value - b.value);
+    // Um anúncio vale o preço vezes a chance de vender, a mesma conta de quem espera pela vaga.
+    const hope = ad => worthOf(memory.quotes[group(ad)]) || 0.6 * (ad.cur === 'dia' ? ad.price : ad.price / GOLD);
+    const weak = ads.filter(ad => ad.key && ad.age >= 4).map(ad => ({ ...ad, value: hope(ad) })).sort((a, b) => a.value - b.value);
     let freed = 0;
     for (const good of goods.slice(0, 3)) {
       if (!(good.value >= 2 * weak[0]?.value)) break;
@@ -3353,6 +3359,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     room += await review(ads);
     const goods = (await surplus(j)).slice(0, 18), waiting = [];
     if (!(room > 0) && goods.length) {
+      // Sem preço recente, o palpite esconde um herói treinado que vale várias vezes o anúncio mais fraco. Só consulta.
+      for (const g of goods.filter(g => g.kind === 'hero' && g.level >= 50 && !g.fresh).slice(0, 3)) await offer(g, Infinity);
+      goods.sort((a, b) => b.value - a.value);
       await enter('mine');
       ads = shelf();
       room += await evict(ads, goods);
