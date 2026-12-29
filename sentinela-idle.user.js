@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.6.1
-// @description Fila de baús e ovos, equipe, inventário e aventuras no Valor Idle. Encerre a sessão com Parar.
+// @version     2.7.0
+// @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
 // @noframes
@@ -132,7 +132,9 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
             <strong>Equipe</strong>
             <label><input id="builds" type="checkbox" checked>Usar a build de Mapa recomendada pelo jogo</label>
             <label><input id="team" type="checkbox" checked>Trocar por heróis da reserva que rendem mais</label>
-            <small>Compara raridade e potencial e passa itens e pet. Quem entra em nível baixo derruba o Poder por algumas horas.</small>
+            <small>Projeta 14 dias no ritmo de EXP da conta e passa itens e pet. Quem entra em nível baixo derruba o Poder por algumas horas.</small>
+            <label><input id="tiers" type="checkbox" checked>Aceitar DPS de raridade menor quando ele cresce mais</label>
+            <small>Comum e Incomum gastam bem menos EXP por nível. Com EXP alta, passam um Mítico em poucos dias.</small>
             <label><input id="gear" type="checkbox" checked>Equipar melhores itens após mudanças</label>
             <label><input id="pets" type="checkbox" checked>Chocar Ovos Raros e equipar os melhores pets</label>
             <strong>Campanha</strong>
@@ -147,14 +149,21 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
             <small>Arma, peitoral, calça e bota Lendários ou melhores. Acima de +3 pode falhar. Usa os fragmentos e até 60% do ouro do dia.</small>
             <label><input id="vip" type="checkbox">Manter o VIP com diamantes</label>
             <small>Compra só quando não há VIP ativo: 90 dias por 25 diamantes ou, com menos saldo, 30 dias por 10. Nada além disso.</small>
+            <strong>Mercado entre jogadores</strong>
+            <label><input id="market" type="checkbox">Receber as vendas e anunciar o que sobra</label>
+            <small>Só o que não melhora nenhum dos cinco, pelo preço das vendas parecidas. Nada em uso, com cadeado ou com Selo de Valor.</small>
+            <label><input id="shop" type="checkbox">Comprar o que mais fortalece a equipe por diamante</label>
+            <small>Usa os diamantes da conta e o ouro parado, e guarda quando nenhuma oferta compensa. Nunca gasta dinheiro de verdade.</small>
+            <label><input id="bids" type="checkbox">Dar lances em leilões perto do fim</label>
             <strong>Quando faltar espaço</strong>
             <label><input id="forge" type="checkbox" checked>Combinar 4 comuns livres na Forja</label>
             <label><input id="prepare" type="checkbox" checked>Abrir espaço para até 30 baús de uma vez na Forja</label>
             <label><input id="sell" type="checkbox" checked>Vender excedentes comuns livres</label>
             <label><input id="uncommon" type="checkbox">Incluir Incomuns nas combinações e vendas</label>
+            <label><input id="clean" type="checkbox">Vender ao jogo heróis repetidos e peças soltas até Raro</label>
           </div>
           <footer>
-            <small>Combinar e vender consome itens e heróis em definitivo. A equipe salva pode mudar. Automação pode gerar punição no jogo.</small>
+            <small>Combinar, vender e anunciar consome itens e heróis em definitivo. A equipe salva pode mudar. Automação pode gerar punição no jogo.</small>
             <button id="start">Iniciar</button>
           </footer>
         </div>
@@ -189,8 +198,11 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
   function save() {
     chrome.storage.local.set({ order, selected, options: values() });
   }
-  function linkForge() { get('#prepare').disabled = !get('#forge').checked; }
-  get('#options').onchange = () => { linkForge(); save(); };
+  function link() {
+    get('#prepare').disabled = !get('#forge').checked;
+    get('#bids').disabled = !get('#shop').checked;
+  }
+  get('#options').onchange = () => { link(); save(); };
 
   function renderList() {
     list.replaceChildren();
@@ -228,7 +240,7 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
 
 
   function showOptions(message = '') {
-    linkForge();
+    link();
     renderList();
     const ready = available();
     get('#settings').hidden = !ready;
@@ -375,6 +387,302 @@ function createLog() {
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
   return { version, add, fail, touch, flush, download };
+}
+// A fórmula de Poder do próprio jogo (docs/03), para comparar peças, heróis e anúncios sem equipar
+// nada. Só faz contas, não toca na página. testes/poder.cjs confere contra valores do jogo real.
+function createPower() {
+  const RARITY = ['Comum', 'Incomum', 'Raro', 'Épico', 'Lendário', 'Mítico', 'Supremo', 'Celestial', 'Divino'];
+  const MULT = [1, 1.2, 1.4, 1.6, 1.8, 2, 3, 4, 5];
+  const XP = [1, 1.2, 1.44, 1.728, 2.0736, 2.48832, 2.985984, 3.58, 4.3];
+  const SLOTS = ['Arma', 'Capacete', 'Peitoral', 'Calça', 'Bota', 'Acessório'];
+  const STATS = { Ataque: 'atk', Defesa: 'def', 'Vel. de Ataque': 'as', 'Vel. de Movimento': 'ms', Crítico: 'crit', Suporte: 'sup', Vida: 'hp' };
+  const ROLES = {
+    Tanque: { hp: 3, dmg: 0.6, pace: 1.4, weight: { dps: 0.09, ehp: 0.19 } },
+    DPS: { hp: 1, dmg: 1.3, pace: 1.1, weight: { dps: 0.3, ehp: 0.03 } },
+    Curandeiro: { hp: 1.15, dmg: 0.5, pace: 1.3, support: true, weight: { dps: 0.08, ehp: 0.05, cura: 0.18, forca: 0.05 } },
+    Amplificador: { hp: 1.25, dmg: 0.75, pace: 1.2, support: true, weight: { dps: 0.1, ehp: 0.02, forca: 0.25, cura: 0.05 } },
+    Supressor: { hp: 1.2, dmg: 0.8, pace: 1.2, support: true, weight: { dps: 0.14, ehp: 0.02, forca: 0.22 } }
+  };
+  // Bônus de conjunto com 2, 4 e 6 peças. Só o que entra na conta do Poder.
+  const SETS = [
+    [/Rúnic/, { 2: { abilPow: 0.12 }, 4: { abilPow: 0.25, cdr: 0.12 }, 6: { abilPow: 0.32, cdr: 0.15, extraHits: 1 } }],
+    [/Bastião/, { 2: { def: 20 }, 4: { def: 45, dmgRed: 0.08 }, 6: { def: 60, dmgRed: 0.1, shieldPow: 0.15 } }],
+    [/Andarilho/, { 2: { ms: 20, dodge: 0.05 }, 4: { ms: 20, as: 14, dodge: 0.12 }, 6: { ms: 25, as: 18, crit: 10, dodge: 0.14, bossDmg: 0.12 } }],
+    [/Alad[ao]/, { 2: { crit: 10 }, 4: { crit: 20, critDmg: 0.12 }, 6: { crit: 24, atk: 4, critDmg: 0.18 } }],
+    [/Sagrad[ao]/, { 2: { sup: 20 }, 4: { sup: 35, healPow: 0.15, shieldPow: 0.15 }, 6: { sup: 45, healPow: 0.22, shieldPow: 0.22, bossDmg: 0.1 } }],
+    [/Sombri[ao]/, { 2: { as: 8 }, 4: { as: 14, critDmg: 0.1 }, 6: { as: 18, crit: 8, critDmg: 0.15 } }],
+    [/da Hidra/, { 2: { atk: 6, def: 15 }, 4: { atk: 10, def: 30, crit: 10, bossDmg: 0.12 }, 6: { atk: 14, def: 40, crit: 15, bossDmg: 0.18, critDmg: 0.15 } }],
+    [/do Infinito/, { 2: { sup: 10, def: 10 }, 4: { atk: 8, sup: 20, as: 8, cdr: 0.06, abilPow: 0.08 }, 6: { atk: 12, sup: 30, as: 12, cdr: 0.1, abilPow: 0.12 } }],
+    [/do Guia/, { 2: { sup: 15, def: 8 }, 4: { sup: 26, def: 14, healPow: 0.1, shieldPow: 0.1, buffDur: 0.08 }, 6: { sup: 40, def: 20, healPow: 0.18, shieldPow: 0.18, buffDur: 0.12 } }],
+    [/do Flagelo/, { 2: { sup: 15 }, 4: { sup: 28, as: 8, debDmg: 0.06, buffDur: 0.1 }, 6: { sup: 38, as: 12, debDmg: 0.09, buffDur: 0.15 } }],
+    [/do Colosso/, { 2: { hp: 20 }, 4: { hp: 40, def: 15, dmgRed: 0.05, setTitan: 0.016 }, 6: { hp: 55, def: 20, dmgRed: 0.07, setTitan: 0.024 } }],
+    [/do Arauto/, { 2: { sup: 15 }, 4: { sup: 28, buffDur: 0.12, cdr: 0.06 }, 6: { sup: 38, as: 10, buffDur: 0.18, cdr: 0.1 } }]
+  ];
+  const SCALE = [0.4, 0.5, 0.62, 0.78, 1, 1.15, 1.35, 1.55, 1.75];
+  const FLAT = ['atk', 'def', 'as', 'ms', 'crit', 'sup', 'hp'];
+  const LINES = [
+    ['abilPow', /\+([\d,]+)% Poder das habilidades/], ['cdr', /-([\d,]+)% Recarga das habilidades/],
+    ['buffDur', /\+([\d,]+)% Duração de efeitos/], ['healPow', /curas curam \+([\d,]+)%/],
+    ['shieldPow', /escudos absorvem \+([\d,]+)%/], ['bossDmg', /\+([\d,]+)% de dano contra mini bosses e bosses/],
+    ['dmgRed', /Recebe ([\d,]+)% a menos de dano/], ['dodge', /\+([\d,]+)% de chance de esquiva/],
+    ['critDmg', /\+([\d,]+)% de dano crítico/], ['xpGain', /\+([\d,]+)% de EXP para a equipe/],
+    ['goldGain', /\+([\d,]+)% de ouro para a equipe/], ['debDmg', /\+([\d,]+)% de dano em inimigos enfraquecidos/],
+    ['debPow', /efeitos negativos ficam ([\d,]+)% mais fortes/], ['bufPow', /bônus de ataque para a equipe ficam ([\d,]+)% mais fortes/]
+  ];
+  const number = text => Number(text.replace(',', '.'));
+
+  // As linhas da carta já vêm com o refino e a linha extra do +6 somados.
+  function parseItem({ name, slot, rank, lines }) {
+    const stats = {}, mods = {};
+    for (const line of lines) {
+      const flat = line.match(/\+(\d+) (Ataque|Defesa|Vel\. de Ataque|Vel\. de Movimento|Crítico|Suporte|Vida)\s*$/);
+      if (flat) stats[STATS[flat[2]]] = (stats[STATS[flat[2]]] || 0) + Number(flat[1]);
+      const hits = line.match(/\+(\d+) Golpes\/alvos extras/);
+      if (hits) mods.extraHits = Number(hits[1]);
+      for (const [key, pattern] of LINES) {
+        const found = line.match(pattern);
+        if (found) mods[key] = (mods[key] || 0) + number(found[1]) / 100;
+      }
+    }
+    return { name, slot, rank, set: SETS.findIndex(([pattern]) => pattern.test(name)), stats, mods };
+  }
+
+  function bonusOf(items) {
+    const groups = new Map(), stats = {}, mods = {};
+    for (const item of items) if (item.set >= 0) groups.set(item.set, [...(groups.get(item.set) || []), item.rank]);
+    for (const [set, ranks] of groups) {
+      const pieces = [6, 4, 2].find(n => ranks.length >= n);
+      if (!pieces) continue;
+      const best = ranks.sort((a, b) => b - a).slice(0, pieces);
+      const mean = best.reduce((a, b) => a + b, 0) / pieces, low = Math.floor(mean);
+      const scale = low >= SCALE.length - 1 ? SCALE.at(-1) : Math.round((SCALE[low] + (SCALE[low + 1] - SCALE[low]) * (mean - low)) * 1000) / 1000;
+      for (const [key, value] of Object.entries(SETS[set][1][pieces])) {
+        if (FLAT.includes(key)) stats[key] = (stats[key] || 0) + Math.round(value * scale);
+        else mods[key] = (mods[key] || 0) + (key === 'extraHits' ? value : Math.round(value * scale * 1000) / 1000);
+      }
+    }
+    return { stats, mods };
+  }
+
+  const smin = (a, b, n) => (a ** -n + b ** -n) ** (-1 / n);
+  const pace = level => (1 + 0.001 * (level - 1)) * (1 + 0.01 * 94) / (1 + 0.001 * 94);
+
+  function core(role, mult, raw, level, mods) {
+    const r = ROLES[role], growth = 1.025 ** (level - 1), slow = pace(level);
+    const sup = raw.sup * growth, as = raw.as * slow, crit = raw.crit * slow;
+    const atk = r.support ? (raw.atk * growth + 0.5 * sup) / 1.5 : raw.atk * growth;
+    const hit = atk * mult * (1 + (mods.petDmg || 0)) * r.dmg;
+    const interval = r.pace / smin(1 + as / 120, r.pace / 0.22, 4);
+    const chance = smin(crit / (crit + 180), 1.5, 4), critical = 1.5 + smin(crit / 400, 5, 4) + (mods.critDmg || 0);
+    const guard = raw.def * slow, reduction = smin(guard / (guard + 250), 0.55, 4);
+    const extraLife = raw.hp ? 3 * raw.hp : 0, life = 80 + 2.4 * raw.def;
+    const maxHp = (life + extraLife) * growth * mult * r.hp * (1 + (mods.petHp || 0));
+    const titan = mods.setTitan ? maxHp * mods.setTitan : 0;
+    return { dps: (hit + titan) / interval * (1 + chance * (critical - 1)), maxHp, reduction,
+      titan: titan ? (hit + 0.3 * titan) / (hit + titan) : 1, lifeShare: extraLife ? (life + 0.3 * extraLife) / (life + extraLife) : 1,
+      cure: sup * mult, force: smin(1 + raw.sup * slow / 170, 5, 4), dodge: Math.min(0.6, mods.dodge || 0) };
+  }
+  function parts(role, c, mods) {
+    const skill = 0.6 + 0.4 * (1 + (mods.abilPow || 0)) / Math.max(0.5, 1 - (mods.cdr || 0));
+    const effect = role === 'Amplificador' ? mods.bufPow || 0 : role === 'Supressor' ? mods.debPow || 0 : 0;
+    return { dps: Math.max(1e-9, c.dps * c.titan * skill * (1 + ((mods.bossDmg || 0) + 0.5 * (mods.debDmg || 0)) * 0.5)),
+      ehp: Math.max(1e-9, c.maxHp * c.lifeShare / (1 - c.reduction) / (1 - Math.min(0.75, c.dodge)) * (1 + Math.min(0.6, mods.dmgRed || 0))),
+      cura: Math.max(1e-9, c.cure * (1 + (mods.abilPow || 0)) * (1 + (mods.healPow || 0) * 0.5 + (mods.shieldPow || 0) * 0.5)),
+      forca: Math.max(1e-9, c.force * (1 + (mods.buffDur || 0) * 0.5) * (1 + effect)) };
+  }
+  const EVEN = { atk: 100, def: 100, sup: 100, as: 100, ms: 100, crit: 100 }, references = new Map();
+  function reference(role, mult, level) {
+    const key = role + mult + '|' + level;
+    if (!references.has(key)) {
+      const c = core(role, mult, EVEN, level, {});
+      references.set(key, { power: c.dps * 2 + c.maxHp * 0.2 + (ROLES[role].support ? c.cure * 1.5 : 0), parts: parts(role, c, {}) });
+    }
+    return references.get(key);
+  }
+
+  // hero: { role, rank, level, base: { atk, def, as, ms, crit, sup } }. Os pets ficam de fora: multiplicam
+  // tudo por igual e somem em qualquer comparação.
+  function powerOf(hero, items) {
+    const raw = { hp: 0, ...hero.base }, mods = {};
+    const bonus = bonusOf(items);
+    for (const { stats, mods: extra } of [...items, bonus]) {
+      for (const key in stats) raw[key] = (raw[key] || 0) + stats[key];
+      for (const key in extra) mods[key] = (mods[key] || 0) + extra[key];
+    }
+    mods.cdr = Math.min(0.5, mods.cdr || 0);
+    const { weight } = ROLES[hero.role], ref = reference(hero.role, MULT[hero.rank], hero.level);
+    const mine = parts(hero.role, core(hero.role, MULT[hero.rank], raw, hero.level, mods), mods);
+    let sum = 0, total = 0;
+    for (const key in weight) { sum += weight[key] * Math.log(mine[key] / ref.parts[key]); total += weight[key]; }
+    return ref.power * Math.exp(sum / total);
+  }
+
+  // EXP somada do nível 1 até cada nível, sem o fator da raridade.
+  const CURVE = [[1, 1], [2, 21], [5, 178], [10, 735], [20, 7528], [34, 55122], [50, 225541], [65, 579870], [86, 1580942],
+    [105, 3177338], [120, 4972995], [150, 10204344], [200, 23997082], [250, 45189232], [300, 74281508], [400, 160166854], [456, 225932039]];
+  const TAIL = 1291109;
+  function between(points, x, from, to) {
+    const i = Math.max(1, points.findIndex(p => p[from] >= x)), [a, b] = [points[i - 1], points[i]];
+    return Math.exp(Math.log(a[to]) + (Math.log(x) - Math.log(a[from])) / (Math.log(b[from]) - Math.log(a[from])) * (Math.log(b[to]) - Math.log(a[to])));
+  }
+  function levelAfter(hero, exp) {
+    const [top, all] = CURVE.at(-1), growth = 1.04;
+    const spent = hero.level >= top ? all + TAIL * (growth ** (hero.level - top) - 1) / (growth - 1) : between(CURVE, Math.max(1, hero.level), 0, 1);
+    const sum = spent + exp / XP[hero.rank];
+    return sum >= all ? top + Math.log(1 + (sum - all) * (growth - 1) / TAIL) / Math.log(growth) : between(CURVE, Math.max(1, sum), 1, 0);
+  }
+
+  // Distribui as peças para a equipe somar o máximo de Poder. O botão do jogo soma ganhos em %, e por
+  // isso já deu a melhor arma ao tanque. Aqui 1% do herói mais forte vale mais que 1% do mais fraco.
+  // O bônus de EXP vale só pelo maior anel da equipe, até 30%, e conta como Poder futuro.
+  const XP_CAP = 0.3, FEW = 6, RING = 'Acessório';
+  const expBonus = item => Math.min(XP_CAP, item?.mods.xpGain || 0);
+  function workshop(heroes, items) {
+    const fixed = item => item.pinned && heroes.some(h => h.id === item.owner);
+    const free = Object.fromEntries(SLOTS.map(slot => [slot, items.filter(i => i.slot === slot && !fixed(i))]));
+    const locked = (h, slot) => items.find(i => i.slot === slot && i.owner === h.id && fixed(i));
+    const wear = (h, kit) => powerOf(h, Object.values(kit).filter(Boolean)) * (h.factor || 1);
+    const total = kits => heroes.reduce((sum, h, i) => sum + wear(h, kits[i]), 0) *
+      (1 + Math.max(0, ...kits.map(kit => expBonus(kit[RING]))));
+    const ranked = list => list.sort((a, b) => b.value - a.value);
+
+    // Com as outras vagas paradas, testa todas as combinações das melhores peças de uma vaga.
+    const optionsOf = (kits, slot, h, i) => {
+      const pin = locked(h, slot);
+      return ranked((pin ? [pin] : [null, ...free[slot]]).map(item => ({ item, value: wear(h, { ...kits[i], [slot]: item }) })));
+    };
+    function settle(kits, slot, lists) {
+      const choices = lists.map((options, i) => {
+        const keep = options.slice(0, FEW);
+        const ring = slot === RING && options.reduce((best, o) => expBonus(o.item) > expBonus(best?.item) ? o : best, null);
+        for (const extra of [ring, options.find(o => !o.item), options.find(o => o.item === kits[i][slot])]) if (extra && !keep.includes(extra)) keep.push(extra);
+        return ranked(keep);
+      });
+      const others = slot === RING ? 0 : Math.max(0, ...kits.map(kit => expBonus(kit[RING])));
+      // O que ainda dá para somar com os próximos heróis. Corta os caminhos que já não alcançam o melhor.
+      const rest = choices.map((_, i) => choices.slice(i).reduce((sum, options) => sum + options[0].value, 0)).concat(0);
+      const cap = slot === RING ? Math.max(0, ...choices.flat().map(o => expBonus(o.item))) : others;
+      const used = new Set();
+      let best = null;
+      (function walk(i, sum, exp, picked) {
+        if (best && (sum + rest[i]) * (1 + cap) <= best.score * (1 + 1e-9)) return;
+        if (i === heroes.length) {
+          const score = sum * (1 + exp);
+          if (!best || score > best.score * (1 + 1e-9)) best = { score, picked };
+          return;
+        }
+        for (const { item, value } of choices[i]) {
+          if (item && used.has(item)) continue;
+          if (item) used.add(item);
+          walk(i + 1, sum + value, Math.max(exp, slot === RING ? expBonus(item) : 0), [...picked, item]);
+          if (item) used.delete(item);
+        }
+      })(0, 0, others, []);
+      return best;
+    }
+    function improve(start) {
+      let kits = start.map(kit => ({ ...kit })), score = total(kits);
+      for (let round = 0; round < 6; round++) {
+        const before = score;
+        for (const slot of SLOTS) {
+          const { picked } = settle(kits, slot, heroes.map((h, i) => optionsOf(kits, slot, h, i)));
+          kits = kits.map((kit, i) => ({ ...kit, [slot]: picked[i] }));
+        }
+        score = total(kits);
+        if (!(score > before * 1.0005)) break;
+      }
+      return { kits, score };
+    }
+    const kitOf = pick => heroes.map(h => Object.fromEntries(SLOTS.map(slot => [slot, pick(h, slot) || null])));
+    const now = kitOf((h, slot) => items.find(i => i.slot === slot && i.owner === h.id)), bare = kitOf(locked);
+    // O bônus de conjunto só aparece com a segunda peça, então cada conjunto também serve de ponto de partida.
+    const starts = [now, bare];
+    heroes.forEach((h, i) => {
+      for (const set of new Set(items.filter(item => item.set >= 0 && !fixed(item)).map(item => item.set))) {
+        const kit = { ...bare[i] };
+        for (const slot of SLOTS) kit[slot] ||= free[slot].filter(item => item.set === set).sort((a, b) => b.rank - a.rank)[0] || null;
+        if (Object.values(kit).filter(item => item?.set === set).length > 1) starts.push(bare.map((other, k) => k === i ? kit : other));
+      }
+    });
+    let best = starts.map(improve).sort((a, b) => b.score - a.score)[0], lists = {};
+    const listsOf = slot => lists[slot] ||= heroes.map((h, i) => optionsOf(best.kits, slot, h, i));
+    return {
+      now: total(now),
+      get kits() { return best.kits; },
+      get score() { return best.score; },
+      get used() { return new Set(best.kits.flatMap(kit => Object.values(kit)).filter(Boolean).map(item => item.id)); },
+      // Ganho em % (logaritmo) que uma peça de fora traria, já passando a antiga para outro herói.
+      gain(item) {
+        const tried = listsOf(item.slot).map((options, i) => locked(heroes[i], item.slot) ? options :
+          ranked([...options, { item, value: wear(heroes[i], { ...best.kits[i], [item.slot]: item }) }]));
+        return Math.log(settle(best.kits, item.slot, tried).score / best.score);
+      },
+      add(item) {
+        free[item.slot].push(item);
+        best = improve(best.kits);
+        lists = {};
+      }
+    };
+  }
+
+  // Troca de herói. Quem chega em nível baixo alcança os outros em um ou dois dias, porque os primeiros
+  // níveis custam pouco. Pesa os próximos 14 dias.
+  const DAYS = [[0, 0.05], [1, 0.1], [3, 0.2], [7, 0.3], [14, 0.35]];
+  // A EXP por minuto cresce junto com a equipe, perto de 10% ao dia.
+  const over = (rate, value) => DAYS.reduce((sum, [day, weight]) => sum + weight * value(rate * 1440 * day * (1 + day / 10)), 0);
+  // Peças trocam de dono entre os da mesma função, então quem for mais forte no dia fica com as melhores.
+  const deal = table => {
+    const pick = (i, used) => i === table.length ? 0 : Math.max(...table[i].map((value, k) => used.includes(k) ? -Infinity : value + pick(i + 1, [...used, k])));
+    return pick(0, []);
+  };
+  function swapGain(heroes, kits, out, hero, rate) {
+    const seats = heroes.map((_, i) => i).filter(i => i === out || heroes[i].role === hero.role);
+    return over(rate, exp => {
+      const later = h => {
+        const grown = { ...h, level: levelAfter(h, exp) };
+        return i => powerOf(grown, Object.values(kits[i]).filter(Boolean));
+      };
+      const rest = heroes.reduce((sum, h, i) => seats.includes(i) ? sum : sum + later(h)(i), 0);
+      const table = seats.map(i => seats.map(later(heroes[i])));
+      const now = rest + deal(table);
+      table[seats.indexOf(out)] = seats.map(later(hero));
+      return Math.log((rest + deal(table)) / now);
+    });
+  }
+  // Quantas vezes o Poder de quem sai, com as mesmas peças, daqui a alguns dias.
+  function ratioAfter(hero, out, kit, rate, day) {
+    const exp = rate * 1440 * day * (1 + day / 10), pieces = Object.values(kit).filter(Boolean);
+    return powerOf({ ...hero, level: levelAfter(hero, exp) }, pieces) / powerOf({ ...out, level: levelAfter(out, exp) }, pieces);
+  }
+  // A carta da reserva só mostra o Poder sem itens. Acha o atributo que, igual nos seis, daria o mesmo valor.
+  function guessBase({ role, rank, level, bare }) {
+    let low = 1, high = 200;
+    const base = n => ({ atk: n, def: n, as: n, ms: n, crit: n, sup: n });
+    for (let i = 0; i < 24; i++) {
+      const middle = (low + high) / 2;
+      if (powerOf({ role, rank, level, base: base(middle) }, []) < bare) low = middle; else high = middle;
+    }
+    return base(low);
+  }
+
+  // De 0 a 1: quanto as linhas da peça chegam perto das melhores da raridade, para a função que mais
+  // a aproveita. Serve para pedir mais por uma peça boa do que pela mediana das vendas.
+  const TOP = [5, 10, 15, 20, 25, 30, 40, 55, 75], LINES_MAX = [1, 2, 2, 3, 3, 4, 4, 5, 5];
+  const MODS_MAX = { abilPow: [0.06, 0.1, 0.15, 0.22, 0.3, 0.4, 0.6, 0.78, 0.96], cdr: [0.03, 0.05, 0.07, 0.1, 0.13, 0.17, 0.25, 0.32, 0.4] };
+  const WANTED = { xpGain: 1, bossDmg: 0.85, critDmg: 0.75, goldGain: 0.55, dmgRed: 0.5, lifesteal: 0.45, healPow: 0.4, dodge: 0.4 };
+  function grade(item) {
+    if (item.slot === RING) return Math.max(0.25, ...Object.keys(item.mods).map(key => WANTED[key] || 0));
+    return Math.max(...['DPS', 'Curandeiro', 'Tanque'].map(role => {
+      const hero = { role, rank: item.rank, level: 100, base: { atk: 75, def: 75, as: 75, ms: 75, crit: 75, sup: 75 } };
+      const lift = piece => Math.log(powerOf(hero, [{ set: -1, stats: {}, mods: {}, ...piece }]) / powerOf(hero, []));
+      if (item.slot === 'Capacete') return lift({ mods: item.mods }) / lift({ mods: { abilPow: MODS_MAX.abilPow[item.rank], cdr: MODS_MAX.cdr[item.rank] } });
+      const single = ['atk', 'def', 'as', 'crit', 'sup'].map(key => ({ key, value: lift({ stats: { [key]: TOP[item.rank] } }) }))
+        .sort((a, b) => b.value - a.value).slice(0, LINES_MAX[item.rank]);
+      return lift({ stats: item.stats }) / lift({ stats: Object.fromEntries(single.map(({ key }) => [key, TOP[item.rank]])) });
+    }));
+  }
+
+  return { RARITY, SLOTS, STATS, parseItem, powerOf, levelAfter, workshop, swapGain, ratioAfter, guessBase, grade };
 }
 // Inventário, Forja e Coleção. Só interage pela interface do jogo.
 // As regras vêm de docs/02-itens-forja.md e docs/01-herois.md.
@@ -665,6 +973,10 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
         j.sales++;
         progress();
       }
+      if (free < 2 && j.options.clean) {
+        await bulk(j, kind);
+        free = capacity(kind);
+      }
       if (free < 2) {
         defer('Sem excedentes livres em ' + label(kind) + (uncommon ? '' : '. Marque "Incluir Incomuns" ou ligue a Venda automática') +
           '. Pauso esses baús por 10 min.');
@@ -672,6 +984,59 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     }
     note('Espaço livre em ' + label(kind) + ': ' + free + '.');
     j.full = null;
+  }
+
+  // Venda em massa do próprio jogo. Ela já poupa o que está em uso, com cadeado ou refinado, e na
+  // reserva deixa a melhor cópia de cada herói. O Selo de Valor só existe de Lendário para cima.
+  const NAMES = ['Comum', 'Incomum', 'Raro', 'Épico'];
+  async function bulk(j, kind, top = kind === 'hero' ? 2 : Math.min(3, j.gearFloor ?? 1)) {
+    const hero = kind === 'hero';
+    if (!(top >= 0) || top > 3) return;
+    // Os melhores DPS de raridade menor ganham cadeado antes (evolucao.js). Sem ele, iriam junto.
+    if (hero && j.options.team && j.options.tiers && !j.queued) return;
+    await go(capacityTab(kind));
+    const select = () => $('#panel select[data-chg="' + (hero ? 'dupR' : 'sellItemR') + '"]');
+    const button = () => $('#panel [data-act="' + (hero ? 'recycle' : 'sellItems') + '"]');
+    if (!select() || !button()) return;
+    if (select().value !== String(top)) {
+      select().value = String(top);
+      select().dispatchEvent(new Event('change', { bubbles: true }));
+      await wait(500);
+    }
+    const count = Number(text(button()).match(/\d+/)?.[0]);
+    // Depois do primeiro clique o botão mostra só a pergunta, sem a quantidade.
+    const valid = () => !modal() && select()?.value === String(top) &&
+      (button()?.dataset.armed === '1' || Number(text(button()).match(/\d+/)?.[0]) === count);
+    if (!ready(button()) || !(count > 0)) return;
+    const before = capacity(kind);
+    report('Liberando espaço', 'Vendendo ' + count + (hero ? ' heróis repetidos' : ' peças') + ' até ' + NAMES[top] + '.');
+    await confirmOne(button(), valid);
+    if (!await until(() => capacity(kind) > before, 6000)) defer('Venda em massa sem confirmação na tela.', 600000, true);
+    j.sales += count;
+    progress();
+    note('Vendidos ao jogo: ' + count + (hero ? ' heróis repetidos' : ' peças soltas') + ' até ' + NAMES[top] + '.');
+  }
+  // Baú que não acha vaga para. Mantém folga antes de faltar.
+  const ROOM = 25;
+  async function room(j, need = ROOM) {
+    let least = Infinity;
+    for (const kind of ['item', 'hero']) {
+      await go(capacityTab(kind));
+      await wait(300);
+      const free = capacity(kind);
+      if (free === null) continue;
+      if (free < need && j.options.clean) {
+        await bulk(j, kind);
+        // Épico repetido só sai quando ainda falta vaga.
+        if (kind === 'hero' && capacity(kind) < 10) await bulk(j, kind, 3);
+      }
+      least = Math.min(least, capacity(kind));
+    }
+    return least;
+  }
+  async function tidy(j) {
+    await room(j);
+    return j.options.team && !j.queued ? 300000 : 3600000;
   }
 
   // Saldos arredondados na interface: reserve uma margem quando houver sufixo.
@@ -794,7 +1159,148 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     }
     return '';
   }
-  return { makeSpace, refine, budget, amount, advice, confirmOne };
+  return { makeSpace, room, tidy, refine, budget, amount, advice, confirmOne };
+}
+// Lê a equipe e todas as peças, calcula a melhor distribuição (poder.js) e equipa peça por peça.
+// Só interage pela interface do jogo.
+function createGear({ $, all, text, ready, click, wait, until, go, modal, report, note, defer, progress, amount, log }, power) {
+  const valueOf = (selector, root) => text($(selector, root));
+  const rankOf = el => Number(el?.className.match(/\br(\d)\b/)?.[1]);
+  const slotKey = { Arma: 'arma', Capacete: 'habilidade', Peitoral: 'mouse', Calça: 'mousepad', Bota: 'teclado', Acessório: 'idolo' };
+  const detail = () => $('#panel .ag-detail');
+  // Os atributos base de um herói nunca mudam. Lê uma vez por sessão.
+  const known = new Map();
+
+  async function open(key) {
+    const card = $('#panel .ag-grid [data-act="agSel"][data-id="' + key + '"], #panel .ag-team [data-act="agSel"][data-id="' + key + '"]');
+    if (!ready(card)) return false;
+    click(card);
+    return !!await until(() => $('[data-act="unequipAll"][data-id="' + key + '"]', detail()), 3000);
+  }
+  function baseOf() {
+    const base = {};
+    for (const row of all('.agd-stats li[data-tip]', detail())) {
+      const value = row.dataset.tipx?.match(/^Base (\d+)/)?.[1];
+      if (value !== undefined) base[row.dataset.tip] = Number(value);
+    }
+    return Object.keys(base).length >= 6 ? base : null;
+  }
+
+  async function inspect(key) {
+    if (!known.has(key) && await open(key)) { await wait(120); known.set(key, baseOf()); }
+    return known.get(key) || null;
+  }
+
+  // Os cinco heróis do mapa, com atributos, nível e a peça de cada espaço.
+  async function readTeam() {
+    await go('agentes');
+    if (!await until(() => $('#panel .ag-team [data-act="agSel"]'), 5000)) return null;
+    const party = all('#partyBar .pcard').filter(el => el.dataset.id), team = [];
+    for (const { dataset: { id: key }, title } of party) {
+      const card = $('#panel .ag-team [data-act="agSel"][data-id="' + key + '"]');
+      // "Brax · Mítico · Tanque · Nível 66"
+      const [name, , role, level] = card?.title.match(/^(.+?) · (.+?) · (.+?) · Nível (\d+)$/)?.slice(1) || [];
+      if (!(level > 0) || !await open(key)) return null;
+      await wait(120);
+      if (!known.has(key)) known.set(key, baseOf());
+      const base = known.get(key);
+      if (!base) { known.delete(key); return null; }
+      const worn = {};
+      for (const el of all('.agd-eqrow .eqs[data-slot]', detail())) {
+        const item = el.dataset.tip?.match(/^item:(\d+)$/)?.[1];
+        if (el.dataset.id === key && item) worn[el.dataset.slot] = { id: item, pinned: !!$('.pin-t.on', el) };
+      }
+      team.push({ id: key, name, role, rank: rankOf(card), level: Number(level), base, worn, shown: amount(title.match(/Poder (\d[\d,]*[KMBT]?)/)?.[1] || '') });
+    }
+    // Quem luta em outro lugar (Torre, Arena, expedição) fica com o que veste.
+    const busy = new Set(all('#panel .ag-grid .agc[data-act="agSel"]').filter(el => $('.hu-tags', el)).map(el => el.title));
+    return { team, busy };
+  }
+
+  // Todas as peças do Inventário. Um filtro ligado esconderia parte delas.
+  async function readBag({ team, busy }) {
+    await go('itens');
+    const tab = $('#panel [data-act="invTab"][data-v="inv"]');
+    if (tab && !tab.matches('.on')) { click(tab); await wait(350); }
+    const whole = () => {
+      const count = valueOf('#panel .ires-n').match(/(\d+)\D+(\d+)/);
+      return count && count[1] === count[2];
+    };
+    if (!whole() && ready($('#panel [data-act="iClear"]'))) { click($('#panel [data-act="iClear"]')); await wait(500); }
+    if (!whole()) return null;
+    const owners = new Map(team.flatMap(h => Object.values(h.worn).map(w => [w.id, { owner: h.id, pinned: w.pinned }])));
+    return all('#panel .grid.items .icard[data-act="item"]').map(card => {
+      const [, slot] = valueOf('.hr', card).split(' · ');
+      const refine = Number(valueOf('.rft', card).replace('+', '')) || 0;
+      const item = power.parseItem({ name: valueOf('.in', card).replace(/\s*\+\d+$/, ''), slot, rank: rankOf(card), lines: all('.iln', card).map(text) });
+      const wearer = $('.pk-eq', card)?.title.replace(/^Equipado em /, '');
+      return { ...item, id: card.dataset.id, refine, sealed: !!$('.vm-sb', card), lock: !!$('.lk', card), worn: !!wearer,
+        // Vestida por um herói da reserva que não está em uso: pode ir para a equipe.
+        reach: owners.has(card.dataset.id) || !wearer || !busy.has(wearer), ...owners.get(card.dataset.id) };
+    });
+  }
+
+  async function read() {
+    const account = await readTeam();
+    if (!account) return null;
+    account.items = await readBag(account);
+    if (!account.items) return null;
+    account.at = Date.now();
+    return account;
+  }
+
+  // Troca só o que muda de dono. Peça que sai de um herói vai direto para o outro.
+  async function dress(hero, slot, item) {
+    const key = slotKey[slot], place = () => $('.agd-eqrow .eqs[data-slot="' + key + '"][data-id="' + hero.id + '"]', detail());
+    if (place()?.dataset.tip === 'item:' + item.id) return true;
+    if (!ready(place())) return false;
+    click(place());
+    const give = await until(() => $('[data-act="equipTo"][data-id="' + item.id + '"][data-h="' + hero.id + '"]', modal() || null), 4000);
+    if (!ready(give)) {
+      const close = $('.mclose[data-act="closeModal"]', modal() || null);
+      if (ready(close)) { click(close); await wait(300); }
+      return false;
+    }
+    click(give);
+    const done = await until(() => !modal() && place()?.dataset.tip === 'item:' + item.id, 4000);
+    await wait(150);
+    return !!done;
+  }
+
+  async function arrange(j) {
+    report('Equipamentos', 'Calculando a melhor distribuição das peças.');
+    const account = await read();
+    if (!account || account.team.length < 2) return false;
+    const usable = account.items.filter(item => item.reach && item.rank >= 0);
+    const best = power.workshop(account.team, usable);
+    // Peça duas raridades abaixo da pior em uso não muda nada: não vale reler tudo por ela, e pode ser vendida.
+    // Espaço vazio não conta: se houvesse peça para ele, ela já estaria no plano.
+    j.gearFloor = Math.max(0, Math.min(...best.kits.flatMap(kit => power.SLOTS.map(slot => kit[slot]?.rank ?? 9))) - 1);
+    // Troca pequena demais não paga o tempo parado na tela.
+    if (!(best.score > best.now * 1.003)) return true;
+    const moves = account.team.flatMap((hero, i) => power.SLOTS.map(slot => ({ hero, slot, item: best.kits[i][slot] }))
+      .filter(({ item }) => item && item.owner !== hero.id));
+    if (!moves.length) return true;
+    const before = valueOf('#partyBar #pbPow');
+    await go('agentes');
+    let done = 0;
+    for (const hero of account.team) {
+      const mine = moves.filter(m => m.hero === hero);
+      if (!mine.length || !await open(hero.id)) continue;
+      report('Equipamentos', 'Vestindo ' + hero.name + '.');
+      for (const { slot, item } of mine) if (await dress(hero, slot, item)) done++;
+    }
+    if (!done) defer('As peças não mudaram de lugar na tela. Tento de novo em 10 min.', 600000, true);
+    progress();
+    await go('jogar');
+    await wait(300);
+    const after = valueOf('#partyBar #pbPow');
+    log.add('gear', { moves: done, of: moves.length, before, after, plan: Math.round(best.score / best.now * 1000) / 1000 });
+    note(done + (done === 1 ? ' peça trocada' : ' peças trocadas') + ' de lugar na equipe' + (before && after && before !== after ? '. Poder: ' + before + ' → ' + after + '.' : '.'));
+    return true;
+  }
+
+  return { read, inspect, open, arrange };
 }
 // Builds, pets, presentes, masmorras e Torre. Só interage pela interface.
 // Cada rotina devolve em quantos milissegundos quer ser chamada de novo.
@@ -918,6 +1424,23 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
   // Só recompensas gratuitas: presentes da Loja, passe e renda diária da Torre.
   async function gifts(j) {
     let got = 0;
+    // Prêmios, vendas e o que não coube no inventário chegam pelo Correio e vencem em 30 dias.
+    const mail = $('#postBtn');
+    if (mail?.matches('.on') && ready(mail)) {
+      report('Correio', 'Pegando as cartas.');
+      click(mail);
+      const letters = () => all('[data-act="postGet"]', modal() || mail);
+      await until(() => letters().length, 6000);
+      const take = $('[data-act="postAll"]', modal() || mail) || letters()[0];
+      if (ready(take)) {
+        const before = letters().length;
+        click(take);
+        await until(() => !letters().length, 25000);
+        if (letters().length < before) got++;
+      }
+      const close = $('.mclose[data-act="closeModal"]', modal() || mail);
+      if (ready(close)) { click(close); await wait(350); }
+    }
     if ($('#tabs .nv[data-tab="loja"] .frg-tb')) {
       await go('loja');
       const next = () => all('#panel [data-act="frgGet"]').find(ready);
@@ -1122,6 +1645,12 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
   // não começou só informa, então espera 15 segundos. Nunca confirma nada.
   function dismiss(j, lastTouch) {
     const box = modal();
+    // Ficha do Mercado ou de peça que a sessão abriu e não fechou. Fechar não confirma nada.
+    const own = $('.mclose[data-act="closeModal"]', $('.mkm,.picks', box)?.closest('#modal'));
+    if (ready(own) && Date.now() - Math.max(lastTouch, j.pausedAt || 0) > 20000) {
+      j.pausedAt = Date.now();
+      return own.click();
+    }
     const patience = box && j.options.gifts && $('.lgn', box) ? 10000 :
       box && $('.tw-res.win,.tw-res.lose,.dch.big', box) ? 15000 : 2 * MIN;
     if (!box || Date.now() - Math.max(lastTouch, j.pausedAt || 0) < patience) return;
@@ -1139,29 +1668,35 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
 // O que faz a conta crescer: quem luta, com que itens e pets, em qual fase e com que bônus.
 // Só interage pela interface. As constantes foram medidas com as fórmulas e o simulador de
 // fases do próprio jogo (docs/10, "Crescer mais rápido").
-function createGrowth({ $, all, text, ready, click, wait, until, go, modal, report, note, defer, progress, log, account, amount, confirmOne }) {
+function createGrowth({ $, all, text, ready, click, wait, until, go, modal, report, note, defer, progress, log, account, amount, confirmOne }, formula, gear) {
   const MIN = 60000, HOUR = 60 * MIN;
   const valueOf = (selector, root) => text($(selector, root));
   const power = () => amount(valueOf('#partyBar #pbPow'));
   const sum = list => list.reduce((a, b) => a + b, 0);
 
-  // Raridade maior multiplica o herói, mas também encarece cada nível. Com a mesma EXP, do Raro ao
-  // Mítico dá quase empate, e quem decide é o potencial. CEILING é o maior atributo base da raridade.
-  const RARITY = ['Comum', 'Incomum', 'Raro', 'Épico', 'Lendário', 'Mítico', 'Supremo', 'Celestial', 'Divino'];
+  // Raridade maior multiplica o herói, mas também encarece cada nível. Para tanque, curandeiro e apoio, ela
+  // compensa: as habilidades deles crescem com a raridade. CEILING é o maior atributo base de cada uma.
+  const { RARITY } = formula;
   const CEILING = [60, 70, 80, 90, 100, 100, 100, 120, 150];
-  const EDGE = [1.1, 1.05, 1.03, 1, 0.95, 0.9, 1.2, 1.5, 1.7];
+  const EDGE = [0.8, 0.85, 0.9, 0.95, 0.98, 1, 1.25, 1.5, 1.7];
   const future = h => EDGE[h.rank] * (CEILING[h.rank] * h.potential / 100 + 30);
   // Vantagem mínima para entrar: 15% vindo do nível 1, porque leva dias para alcançar o titular, e menos
-  // quanto mais perto do Poder dele. Em 633 trocas sorteadas, exigir menos ou mais rendeu menos.
-  // Trocar a função mexe na equipe toda e pede mais 25%.
-  const needed = (hero, out) => (hero.role === out.role ? 1 : 1.25) *
+  // quanto mais perto do Poder dele. Trocar a função mexe na equipe toda e pede mais 25%. A melhor equipe
+  // tem um tanque, um curandeiro e três DPS: com a mesma força, o terceiro DPS rende de 13% a 27% mais EXP
+  // que um Supressor ou Amplificador. Por isso vaga de DPS só vai para outro DPS.
+  const HELPER = ['Supressor', 'Amplificador'];
+  const third = (hero, out) => hero.role === 'DPS' && HELPER.includes(out.role);
+  const needed = (hero, out) => (hero.role === out.role ? 1 : third(hero, out) ? 0.75 : 1.25) *
     (hero.power > out.power * 1.05 ? 1 : 1.03 + 0.12 * Math.max(0, 1 - hero.power / out.power));
-  // Troca aos poucos: a equipe fica com ao menos 60% do Poder e carrega os novatos em fases altas.
-  const CARRY = 0.6;
+  // DPS se decide pela projeção de 14 dias no ritmo de EXP da conta. Quando a EXP é boa, raridade menor
+  // passa na frente: gasta até 2,5 vezes menos por nível, e cada nível vale 2,5% de Poder (docs/10).
+  const WORTH = 0.02, HORIZON = 14;
+  // Troca aos poucos: a equipe fica com ao menos 65% do Poder e carrega os novatos em fases altas.
+  const CARRY = 0.65;
   const BASIC = ['Tanque', 'DPS', 'Curandeiro'];
   const covered = (party, role) => party.some(m => m.role === role);
   const rankOf = el => Number(el.className.match(/\br(\d)\b/)?.[1]);
-  const label = h => h.name + ' ' + RARITY[h.rank] + ' (potencial ' + h.potential + ')';
+  const label = h => h.name + ' ' + RARITY[h.rank] + ' (potencial ' + h.potential + (h.level > 20 ? ', nível ' + h.level : '') + ')';
   const slots = () => all('#partyBar .pcard');
   const ids = list => list.map(h => h.id).sort().join();
   const card = key => $('#panel .ag-grid .agc[data-act="agSel"][data-id="' + key + '"]');
@@ -1177,7 +1712,19 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   function bench() {
     return all('#panel .ag-grid .agc[data-act="agSel"]').filter(el => !/expedi/i.test($('.hu-tags', el)?.title))
       .map(el => ({ id: el.dataset.id, rank: rankOf(el), name: valueOf('.nm', el), role: $('.lvr', el)?.title,
-        potential: Number(valueOf('.agc-pot', el)), power: amount(valueOf('.agc-pw', el)) }));
+        level: Number(el.title.match(/Nv (\d+)$/)?.[1]) || 1, potential: Number(valueOf('.agc-pot', el)),
+        power: amount(valueOf('.agc-pw', el)), busy: !!$('.hu-tags', el), lock: !!$('.lkc', el),
+        kept: !!$('.vm-sb,[data-bri],.br', el) }));
+  }
+  // Ganho de Poder da equipe em 14 dias se o herói entrar no lugar de alguém, com as peças que ela tem hoje.
+  function forecast(j, hero, out) {
+    const { crew, kits, rate } = j.scene, i = crew.findIndex(h => h.id === out.id);
+    if (i < 0) return -1;
+    hero.base ||= formula.guessBase({ ...hero, bare: hero.power });
+    // A mesma dupla é comparada várias vezes na visita.
+    const seen = j.scene.seen ||= new Map(), key = [hero.id, !!hero.sure, out.id].join();
+    if (!seen.has(key)) seen.set(key, formula.swapGain(crew, kits, i, hero, rate));
+    return seen.get(key);
   }
 
   // A equipe não repete personagem e mantém ao menos um de cada função básica.
@@ -1193,13 +1740,24 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       const others = party.filter(m => m !== out);
       for (const hero of reserve) {
         if (others.some(m => m.name === hero.name) || (BASIC.includes(out.role) && !covered([...others, hero], out.role))) continue;
-        // Raridade menor nunca entra no lugar de uma maior.
-        const gain = future(hero) / future(out);
-        const better = hero.rank >= out.rank && gain >= needed(hero, out) && now - out.power + hero.power >= full * CARRY;
+        if (out.role === 'DPS' && hero.role !== 'DPS' && !lacking(hero)) continue;
+        const carried = now - out.power + hero.power >= full * CARRY, shooter = hero.role === 'DPS' && (out.role === 'DPS' || third(hero, out));
+        let gain, better;
+        if (j.scene && shooter) {
+          if (!carried || (!j.options.tiers && hero.rank < out.rank)) continue;
+          gain = forecast(j, hero, out);
+          better = gain >= WORTH;
+        } else {
+          // Nas outras funções, raridade menor nunca entra no lugar de uma maior.
+          gain = future(hero) / future(out);
+          better = hero.rank >= out.rank - third(hero, out) && gain >= needed(hero, out) && carried;
+        }
         if (!lacking(hero) && !better) continue;
-        // Primeiro a função que falta, depois as trocas dentro da mesma função.
-        const order = gain + (lacking(hero) ? 200 : hero.role === out.role ? 100 : 0);
-        if (!(best?.order >= order)) best = { hero, out, order };
+        // Primeiro a função que falta, depois os DPS, depois as trocas na mesma função. Entre os DPS, começa
+        // por quem faz menos falta hoje: os outros carregam o novato.
+        const missed = j.scene && shooter ? 0.6 * Math.max(0, out.power - hero.power) / now : 0;
+        const order = gain - missed + (lacking(hero) ? 300 : j.scene && shooter ? 200 : hero.role === out.role ? 100 : 0);
+        if (!(best?.order >= order)) best = { hero, out, order, gain, shooter: !!j.scene && shooter };
       }
     }
     return best;
@@ -1228,30 +1786,139 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   async function team(j) {
     await go('jogar');
     if (slots().length !== 5) return 10 * MIN;
+    // A projeção depende do ritmo de EXP, que o jogo leva uns minutos para medir.
+    if (/medindo/i.test(valueOf('.xpm b')) && !j.rate) return 3 * MIN;
+    j.rate = amount(valueOf('.xpm b')) || j.rate;
     let party = lineup();
+    const seen = await gear.read(), shop = seen && formula.workshop(seen.team, seen.items.filter(item => item.reach));
+    j.scene = shop ? { crew: seen.team, kits: shop.kits, rate: j.rate || 1000 } : null;
+    // Peças mal distribuídas, como depois de uma compra feita à mão: arruma sem esperar o próximo baú.
+    if (shop && j.options.gear && shop.score > shop.now * 1.01) j.rewards.add('item');
+    for (const m of party) m.level = j.scene?.crew.find(h => h.id === m.id)?.level;
     await go('agentes');
     if (!await until(() => $('#panel .ag-team'), 5000)) return 10 * MIN;
     await wait(300);
-    let reserve = bench(), moves = 0, move;
+    let reserve = bench(), moves = 0, checks = 0, move = await hired(party, reserve);
     j.teamAt = Date.now();
-    while (moves < 5 && (move = nextMove(j, party, reserve))) {
-      const { hero, out } = move;
+    while (moves < 5 && !(moves && j.scene && j.scene.crew.length !== party.length) && (move ||= nextMove(j, party, reserve))) {
+      const { hero, out, shooter } = move;
+      move = null;
+      // A escolha usou o atributo estimado pela carta. Confere os de verdade antes de trocar.
+      if (shooter && !hero.sure && checks++ < 12) {
+        hero.sure = true;
+        hero.base = await gear.inspect(hero.id) || hero.base;
+        continue;
+      }
       const line = label(hero) + (out ? ' no lugar de ' + label(out) : ' na vaga livre') + '.';
+      const later = shooter && formula.ratioAfter(hero, j.scene.crew.find(h => h.id === out.id), j.scene.kits[j.scene.crew.findIndex(h => h.id === out.id)], j.scene.rate, HORIZON);
       report('Equipe', line);
       await enlist(hero, out);
       const slot = out ? out.slot : [0, 1, 2, 3, 4].find(i => !party.some(m => m.slot === i));
       party = [...party.filter(m => m !== out), { ...hero, slot }];
+      if (j.scene && out) {
+        hero.base ||= formula.guessBase({ ...hero, bare: hero.power });
+        j.scene.crew = j.scene.crew.map(h => h.id === out.id ? { ...hero } : h);
+        j.scene.seen = null;
+      }
       reserve = [...reserve.filter(h => h !== hero), ...(out ? [out] : [])];
       j.lineup = ids(party);
       moves++;
       progress();
       changed(j);
-      note('Entrou ' + line + (hero.power < out?.power ? ' O Poder cai até ele subir de nível.' : ''));
+      note('Entrou ' + line + (hero.power < out?.power ? ' O Poder cai até ele subir de nível.' : '') +
+        (later > 1 ? ' Em ' + HORIZON + ' dias deve ter ' + later.toFixed(1).replace('.', ',') + ' vezes o Poder de quem saiu' +
+          (hero.rank < out.rank ? ', porque raridade menor gasta menos EXP por nível.' : '.') : ''));
     }
+    // Vaga preenchida muda a conta inteira: relê tudo antes de seguir.
+    const again = j.scene && j.scene.crew.length !== party.length;
+    if (!again) await guard(j, party, reserve);
     if (!moves) explain(j, party, reserve);
     if (j.options.tower && j.options.gear) await release(j);
     if (moves) await passPets(j);
-    return HOUR;
+    return again ? MIN : HOUR;
+  }
+  // Herói comprado para o lugar de alguém: a conta já foi feita antes de pagar.
+  async function recruit(j, { name, rank, level, potential, out }) {
+    await chrome.storage.local.set({ recruit: { name, rank, level, potential, out: out.id, at: Date.now() } });
+    j.due.team = Date.now() + 1500;
+  }
+  async function hired(party, reserve) {
+    const { recruit: wanted } = await chrome.storage.local.get('recruit');
+    if (!wanted) return null;
+    const hero = reserve.find(h => ['name', 'rank', 'potential'].every(key => h[key] === wanted[key]) && h.level >= wanted.level);
+    const out = party.find(m => m.id === wanted.out);
+    if (hero || Date.now() - wanted.at > 24 * HOUR) await chrome.storage.local.remove('recruit');
+    return hero && out && !party.some(m => m !== out && m.name === hero.name) ? { hero, out } : null;
+  }
+  // O melhor que a reserva já oferece de graça para cada função. Uma compra só vale pelo que passa disso.
+  async function atHome(j, { team: crew, shop, rate }) {
+    await go('agentes');
+    if (!await until(() => $('#panel .ag-team'), 5000)) return {};
+    await wait(300);
+    j.scene = { crew, kits: shop.kits, rate };
+    const best = {}, names = crew.map(h => h.name);
+    for (const hero of bench().filter(h => !h.busy)) {
+      for (const out of crew) {
+        if (hero.role !== out.role || (names.includes(hero.name) && hero.name !== out.name)) continue;
+        if (hero.rank < out.rank && !(hero.role === 'DPS' && j.options.tiers)) continue;
+        best[hero.role] = Math.max(best[hero.role] || 0, forecast(j, hero, out));
+      }
+    }
+    return best;
+  }
+  // Os próximos DPS da fila ganham cadeado, para a Forja e as vendas em massa não levarem os melhores.
+  // Só tira o cadeado que ela mesma colocou.
+  const QUEUE = 4;
+  async function guard(j, party, reserve) {
+    // A venda de heróis repetidos espera por aqui (rotinas.js). Sem a leitura das peças não dá para saber
+    // quem proteger: tenta mais uma vez antes de liberar.
+    if (!j.scene) { j.queued = j.queued === false; return; }
+    j.queued = true;
+    const { guarded = [] } = await chrome.storage.local.get('guarded');
+    const shooters = party.filter(m => m.role === 'DPS');
+    if (!shooters.length) return;
+    const names = new Set(), queue = [];
+    const lowest = Math.min(...shooters.map(m => m.rank));
+    // Vale o lugar do DPS que mais ganharia com a troca. O mais fraco pode ser um novato que acabou de entrar.
+    const gainOf = h => Math.max(...shooters.map(m => forecast(j, h, m)));
+    const ranked = reserve.filter(h => h.role === 'DPS' && !h.busy && (j.options.tiers || h.rank >= lowest))
+      .map(h => ({ h, gain: gainOf(h) })).sort((a, b) => b.gain - a.gain);
+    for (const h of ranked) {
+      if (queue.length >= QUEUE || h.gain < WORTH / 2) break;
+      if (!names.has(h.h.name)) { names.add(h.h.name); queue.push(h.h); }
+    }
+    const wanted = new Set(queue.map(h => h.id)), mine = new Set(guarded);
+    for (const h of reserve) {
+      const lock = wanted.has(h.id);
+      if (lock === h.lock || (!lock && !mine.has(h.id))) continue;
+      if (!await gear.open(h.id)) continue;
+      const button = $('#panel .ag-detail [data-act="lockHero"][data-id="' + h.id + '"]');
+      if (!ready(button)) continue;
+      click(button);
+      await until(() => !!$('.lkc', card(h.id)) === lock, 3000);
+      if (lock) mine.add(h.id); else mine.delete(h.id);
+      h.lock = lock;
+    }
+    await chrome.storage.local.set({ guarded: [...mine].filter(id => reserve.some(h => h.id === id)) });
+  }
+  // Quem pode ir para o Mercado: não está em uso, não tem cadeado, selo nem brilho, não é a única cópia
+  // do personagem e não renderia mais que ninguém da mesma função.
+  async function spares(j) {
+    await go('agentes');
+    if (!await until(() => $('#panel .ag-team'), 5000)) return [];
+    await wait(300);
+    const party = lineup(), reserve = bench();
+    const copies = name => [...party, ...reserve].filter(h => h.name === name).length;
+    const useful = h => party.some(m => m.role === h.role && (j.scene && h.role === 'DPS' ? forecast(j, h, m) >= WORTH :
+      h.rank >= m.rank && future(h) >= future(m)));
+    const taken = new Map();
+    return reserve.filter(h => h.rank >= 3 && !h.busy && !h.kept && !h.lock && !useful(h)).sort((a, b) => a.rank - b.rank || a.power - b.power)
+      .filter(h => {
+        const gone = taken.get(h.name) || 0;
+        if (copies(h.name) - gone < 2) return false;
+        taken.set(h.name, gone + 1);
+        return true;
+      });
   }
   // Herói novo entra com habilidades padrão. Itens e pets são redistribuídos entre os cinco, antes
   // das outras atividades.
@@ -1274,7 +1941,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   }
   // Diz por que um herói mais raro ficou na reserva, uma vez por sessão.
   function explain(j, party, reserve) {
-    const kept = party.flatMap(out => reserve.filter(h => h.role === out.role && h.rank > out.rank &&
+    const kept = party.filter(out => !j.scene || out.role !== 'DPS').flatMap(out => reserve.filter(h => h.role === out.role && h.rank > out.rank &&
       !party.some(m => m !== out && m.name === h.name)).map(hero => ({ hero, out, gain: future(hero) / future(out) })))
       .filter(k => k.gain < needed(k.hero, k.out)).sort((a, b) => b.hero.rank - a.hero.rank || b.gain - a.gain)[0];
     if (!kept || j.kept === kept.hero.id) return;
@@ -1328,7 +1995,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // Um herói recém-chegado tão raro quanto o menos raro da equipe merece uma conferida.
   function arrived(j, reward) {
     if (reward && rankOf(reward) < Math.min(...slots().map(rankOf))) return;
-    j.due.team = Math.min(j.due.team, Math.max(Date.now(), (j.teamAt || 0) + 5 * MIN));
+    j.due.team = Math.min(j.due.team, Math.max(Date.now(), (j.teamAt || 0) + (reward && rankOf(reward) < 3 ? 30 : 5) * MIN));
   }
 
   // Bater na fronteira rende metade da EXP. O melhor é repetir o chefe mais avançado que pede até 80% do
@@ -1536,7 +2203,507 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     return 6 * HOUR;
   }
 
-  return { team, watch, arrived, petOffer, passPets, farm, boosts, vip };
+  return { team, watch, arrived, petOffer, passPets, farm, boosts, vip, recruit, spares, atHome };
+}
+// Mercado entre jogadores: recebe as vendas, anuncia o que sobra, compra e dá lances no que mais
+// fortalece a equipe. Só interage pela interface. Regras e preços em docs/05 e docs/10.
+// Nunca entra no Mercado Real e nunca anuncia nem vende peça ou herói com Selo de Valor.
+function createMarket({ $, all, text, ready, click, wait, until, go, modal, report, note, defer, progress, visible,
+  account, log }, power, gear, growth, routines) {
+  const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+  const valueOf = (selector, root) => text($(selector, root));
+  const rankOf = el => Number(el?.className.match(/\br(\d)\b/)?.[1]);
+  const sheet = selector => $(selector, modal() || null);
+  // Os mesmos itens custam 1 diamante ou perto de 1,2 milhão de ouro.
+  const GOLD = 1.2e6;
+  const currency = cur => cur === 'dia' ? 'diamantes' : 'de ouro';
+  // Valor escrito na tela, sem margem: "1,1M" → 1100000.
+  function figure(str) {
+    const m = (str || '').trim().match(/^(\d+(?:,\d+)?)\s*([KMBT]?)$/);
+    return m ? Number(m[1].replace(',', '.')) * 1000 ** ' KMBT'.indexOf(m[2] || ' ') : NaN;
+  }
+  const show = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + 'M' : n >= 1e4 ? Math.round(n / 1000) + 'K' : String(n);
+  const wallet = cur => figure(valueOf('#wallet .cur.' + (cur === 'dia' ? 'dia' : 'gold'))) || 0;
+
+  // O que o script aprendeu: preços vistos, anúncios que voltaram sem venda e limites dos lances.
+  let memory = null;
+  async function recall() {
+    const { market } = await chrome.storage.local.get('market');
+    if (!memory) memory = market?.account === account() ? market : { account: account() };
+    for (const key of ['tries', 'quotes', 'bids']) memory[key] ||= {};
+    for (const key of ['tries', 'quotes', 'bids']) {
+      for (const [id, record] of Object.entries(memory[key])) if (Date.now() - record.at > 5 * DAY) delete memory[key][id];
+    }
+    return memory;
+  }
+  const keep = () => chrome.storage.local.set({ market: memory });
+
+  // Faz uma ação e espera o aviso do jogo dizer se ela valeu. O jogo não repete um aviso igual ao que
+  // ainda está na tela, então cada ação também tem uma prova própria: saldo menor, peça que saiu da lista.
+  const REFUSED = /Alguém comprou|não existe mais|venceu|já acabou|preço mudou|insuficiente|não pode ser|muito baixo|limite|Espere|Tente de novo|Não deu|inválid|já está anunciado|servidor|precisa/i;
+  async function act(run, success, proof = () => false, timeout = 30000) {
+    // O jogo mostra só quatro avisos por vez. O observador guarda também os que já saíram da tela.
+    const lines = [], watcher = new MutationObserver(changes => {
+      for (const change of changes) for (const node of change.addedNodes) lines.push(text(node));
+    });
+    watcher.observe($('#toasts'), { childList: true });
+    try {
+      await run();
+      return await until(() => {
+        const good = lines.find(line => success.test(line));
+        if (good) return { ok: true, line: good };
+        const bad = lines.find(line => REFUSED.test(line));
+        if (bad) return { ok: false, line: bad };
+        return proof() && { ok: true, line: '' };
+      }, timeout) || { ok: false, line: '', heard: lines };
+    } finally { watcher.disconnect(); }
+  }
+
+  const refresh = () => $('#panel [data-act="mkRefresh"]');
+  const settled = async (ms = 20000) => { await wait(350); return until(() => ready(refresh()), ms); };
+  const locked = () => !!$('#panel .mkp .mk-cert');
+  async function enter(tab) {
+    await go('mercado');
+    const button = await until(() => $('#panel [data-act="mkTab"][data-v="' + tab + '"]'), 9000);
+    if (!ready(button)) defer('O Mercado não abriu. Tento de novo em 30 min.', 30 * MIN);
+    if (!button.matches('.on')) { click(button); await wait(400); }
+    if (!await settled()) defer('O Mercado está demorando para responder. Tento de novo em 30 min.', 30 * MIN);
+  }
+  async function closeSheet() {
+    const close = $('.mclose[data-act="closeModal"]', modal() || null) || $('[data-act="closeModal"]', modal() || null);
+    if (ready(close)) { click(close); await wait(350); }
+  }
+
+  // Vendas pagas ficam esperando em "Meus anúncios".
+  async function receive() {
+    const got = [];
+    for (let i = 0; i < 12; i++) {
+      const row = all('#panel .mk-recv .mkr-rv').find(el => $('button', el));
+      const button = $('#panel [data-act="mkRecvAll"]') || $('button', row || null);
+      if (!row || !ready(button)) break;
+      const lines = all('#panel .mk-recv .mkr-rv').filter(el => $('button', el))
+        .map(el => ({ why: valueOf('span', el), value: figure(valueOf('.mk-cur', el)), cur: $('.mk-cur.dia', el) ? 'dia' : 'gold' }));
+      report('Mercado', 'Recebendo ' + lines.length + (lines.length === 1 ? ' venda.' : ' vendas.'));
+      click(button);
+      if (!await until(() => !row.isConnected && ready(refresh()), 20000)) break;
+      got.push(...(button.dataset.act === 'mkRecvAll' ? lines : lines.slice(0, 1)));
+      await wait(500);
+    }
+    if (!got.length) return;
+    progress();
+    const sum = cur => got.filter(g => g.cur === cur).reduce((total, g) => total + (g.value || 0), 0);
+    for (const g of got) log.add('sold', g);
+    note('Mercado: ' + got.length + (got.length === 1 ? ' venda recebida' : ' vendas recebidas') + ' (' +
+      [sum('dia') && sum('dia') + ' diamantes', sum('gold') && show(sum('gold')) + ' de ouro'].filter(Boolean).join(' e ') + ').');
+  }
+
+  // Tudo que não melhora nenhum dos cinco. O Selo de Valor fica: um dia ele vale dinheiro de verdade.
+  const signature = g => [g.kind, g.name, g.rank, g.refine || 0, g.level || 0, g.potential || 0, (g.lines || []).join()].join('|');
+  const group = g => g.kind === 'hero' ? ['h', g.name, g.rank, g.potential >= 80 ? 8 : g.potential >= 60 ? 6 : 0, Math.floor(g.level / 50)].join('.') :
+    ['i', g.name, g.rank, g.refine >= 6 ? 6 : g.refine >= 3 ? 3 : 0].join('.');
+  // Palpite em diamantes até consultar o preço de verdade.
+  const guess = g => g.kind === 'hero' ? (g.rank >= 6 ? 50 : g.rank === 5 ? 4 + g.level / 25 : g.rank === 4 ? 1 + g.level / 50 : g.level >= 50 ? 3 : 0.05) :
+    (g.rank >= 6 ? 20 : g.rank === 5 ? 2 : g.rank === 4 ? 1 : 0.03) * (0.5 + g.grade) * (1 + g.refine / 10);
+  const worthOf = q => q ? Math.max(q.dia || 0, (q.gold || 0) / GOLD) : 0;
+  async function surplus(j) {
+    const snapshot = await gear.read();
+    if (!snapshot) return [];
+    const { used } = power.workshop(snapshot.team, snapshot.items.filter(item => item.reach));
+    const items = snapshot.items.filter(i => !used.has(i.id) && !i.sealed && !i.lock && !i.worn && i.rank >= 3)
+      .map(i => ({ ...i, kind: 'item', grade: power.grade(i) }));
+    const heroes = (await growth.spares(j)).map(h => ({ ...h, kind: 'hero', grade: 0.7 }));
+    return [...items, ...heroes].map(g => {
+      const tried = memory.tries[signature(g)], quote = memory.quotes[group(g)];
+      const fresh = quote && Date.now() - quote.at < DAY;
+      return { ...g, tried, value: fresh ? worthOf(quote) * (0.6 + g.grade * 0.5) : guess(g) };
+    }).filter(g => !(g.tried?.done) && g.value >= 0.05).sort((a, b) => b.value - a.value);
+  }
+
+  // Abre a ficha de anúncio pela própria peça ou herói, onde o selo e o cadeado aparecem.
+  async function openSale(g) {
+    const hero = g.kind === 'hero';
+    await go(hero ? 'agentes' : 'itens');
+    // A lista de heróis é redesenhada a cada clique, então a carta é sempre procurada de novo.
+    const card = () => $(hero ? '#panel .ag-grid .agc[data-act="agSel"][data-id="' + g.id + '"]' :
+      '#panel .grid.items .icard[data-act="item"][data-id="' + g.id + '"]');
+    const free = () => ready(card()) && rankOf(card()) === g.rank && !$('.vm-sb,.lk,.lkc,.pk-eq,.hu-tags,[data-bri],.br', card()) && !card().matches('.eqd,.tm,.msel');
+    if (!await until(free, 3000)) return false;
+    click(card());
+    const button = await until(() => $('[data-act="listOpen"][data-kind="' + g.kind + '"][data-id="' + g.id + '"]', hero ? $('#panel .ag-detail') : modal() || null), 4000);
+    await wait(250);
+    if (!ready(button) || (!hero && $('.im-top', modal())?.dataset.pid !== g.id) || (hero && !free())) { await closeSheet(); return false; }
+    click(button);
+    if (!await until(() => sheet('#mkP') && sheet('[data-act="mkSellGo"]'), 5000)) { await closeSheet(); return false; }
+    return rankOf($('.mkm-top', modal())) === g.rank;
+  }
+  // "Preço sugerido" é a mediana das vendas parecidas; "À venda agora" é o menor anúncio aberto.
+  async function readQuote(cur) {
+    const chip = () => sheet('[data-act="mkSet"][data-k="cur"][data-v="' + (cur === 'dia' ? 'dia' : 'gold') + '"]');
+    if (!chip()) return null;
+    if (!chip().matches('.on')) { click(chip()); await until(() => chip()?.matches('.on'), 3000); }
+    const box = await until(() => { const el = sheet('#mkSug'); return el && !/Consultando/.test(text(el)) && el; }, 10000);
+    if (!box || /Não deu para consultar/.test(text(box))) return null;
+    const line = text(box), price = sheet('[data-act="mkSugUse"]'), range = line.match(/Faixa normal: ([\d,]+[KMBT]?) a ([\d,]+[KMBT]?)/);
+    const ask = line.match(/a partir de\s*([\d,]+[KMBT]?)\s*·\s*(\d+) anúncio/), count = line.match(/meio de (\d+) vendas? \((\d+) vendedor/);
+    return { ask: ask && { min: figure(ask[1]), n: Number(ask[2]) },
+      sold: price && range && { med: Number(price.dataset.v), lo: figure(range[1]), hi: figure(range[2]), n: Number(count?.[1]) } };
+  }
+  // Peça boa pede o topo da faixa. As outras acompanham o menor anúncio. Cada volta sem venda baixa 25%.
+  function priceOf(quote, g) {
+    const { sold, ask } = quote || {};
+    if (!sold && !(ask?.n >= 3)) return 0;
+    let price = !sold ? ask.min : g.grade > 0.85 ? sold.hi : g.grade < 0.6 ? Math.min(sold.med, sold.lo * 1.2) : sold.med;
+    if (ask && ask.min < price) price = g.grade > 0.85 ? (price + ask.min) / 2 : Math.max(ask.min, sold ? sold.lo : 0);
+    return price * 0.75 ** (g.tried?.n || 0);
+  }
+  // Mítico ou melhor pede para segurar o botão. O teclado do jogo faz o mesmo.
+  async function press(button) {
+    if (!button.dataset.hold) return click(button);
+    const key = type => new KeyboardEvent(type, { key: 'Enter', bubbles: true, cancelable: true });
+    button.focus();
+    log.touch(button);
+    button.dispatchEvent(key('keydown'));
+    await until(() => $('.fu-hfill', button), 1500);
+    await until(() => !$('.fu-hfill', button), 8000);
+    document.dispatchEvent(key('keyup'));
+  }
+
+  // Chance de vender em um dia: muitas vendas recentes ajudam, muitos anúncios parecidos atrapalham.
+  const odds = ({ sold, ask } = {}) => sold ? (sold.n + 1) / (sold.n + (ask?.n || 0) / 2 + 1) : 0.15;
+  async function offer(g, floor) {
+    report('Mercado', 'Consultando o preço de ' + g.name + ' (' + power.RARITY[g.rank] + ').');
+    if (!await openSale(g)) return false;
+    const npc = figure(valueOf('#mkInfo', modal()).match(/renderia ([\d,]+[KMBT]?) ouro/)?.[1]) || 0;
+    const inDia = await readQuote('dia'), dia = Math.floor(priceOf(inDia, g));
+    const inGold = dia >= 1 ? null : await readQuote('gold'), gold = priceOf(inGold, g);
+    if (!inDia && !inGold) { await closeSheet(); return false; }
+    log.add('quote', { name: g.name, rank: g.rank, refine: g.refine, level: g.level, grade: Math.round(g.grade * 100) / 100, dia: inDia, gold: inGold, npc });
+    const quote = memory.quotes[group(g)] = { at: Date.now(), dia: dia * odds(inDia), gold: gold * odds(inGold || undefined) };
+    // As vagas são poucas: se outra peça da lista promete mais, esta espera.
+    g.value = worthOf(quote) * (0.6 + g.grade * 0.5);
+    if (g.value > 0 && g.value < floor * 0.8) { keep(); await closeSheet(); return 'later'; }
+    // Em ouro, só vale a vaga se pagar bem mais que o jogo.
+    const cur = dia >= 1 ? 'dia' : 'gold', price = cur === 'dia' ? dia : Math.floor(gold);
+    const sign = signature(g), tried = memory.tries[sign] || { n: 0 };
+    if (cur === 'gold' && price < Math.max(60000, npc * 2.5)) {
+      memory.tries[sign] = { ...tried, at: Date.now(), done: true };
+      keep();
+      await closeSheet();
+      return false;
+    }
+    // Volta para a moeda escolhida, confere e anuncia.
+    const chip = sheet('[data-act="mkSet"][data-k="cur"][data-v="' + cur + '"]');
+    if (!chip?.matches('.on')) { click(chip); await wait(450); }
+    const field = sheet('#mkP'), go = () => sheet('[data-act="mkSellGo"]');
+    if (!field || !sheet('[data-act="mkSet"][data-k="mode"][data-v="fix"]')?.matches('.on')) { await closeSheet(); return false; }
+    field.value = String(price);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await wait(250);
+    if (field.value !== String(price) || $('.mk-low', modal()) || !ready(go()) || (go().dataset.hold && !visible())) { await closeSheet(); return false; }
+    report('Mercado', 'Anunciando ' + g.name + ' por ' + show(price) + ' ' + currency(cur) + '.');
+    const list = g.kind === 'hero' ? '#panel .ag-grid .agc' : '#panel .grid.items .icard';
+    const result = await act(() => press(go()), /anunciado!/, () => !modal() && $(list) && !$(list + '[data-id="' + g.id + '"]'));
+    await wait(400);
+    await closeSheet();
+    if (!result.ok) {
+      log.fail('list', result.line || 'sem confirmação', { name: g.name, price, cur });
+      memory.tries[sign] = { ...tried, at: Date.now(), n: tried.n + 1, done: tried.n > 2 };
+      keep();
+      if (/limite|máximo|vagas/i.test(result.line)) return 'full';
+      return false;
+    }
+    // Se voltar sem venda, a próxima tentativa pede menos. Depois de quatro, desiste.
+    memory.tries[sign] = { at: Date.now(), n: tried.n + 1, price, cur, done: tried.n >= 3 };
+    keep();
+    progress();
+    log.add('list', { kind: g.kind, name: g.name, rank: g.rank, refine: g.refine, level: g.level, price, cur });
+    note('Anunciado no Mercado: ' + g.name + ' ' + power.RARITY[g.rank] + (g.refine ? ' +' + g.refine : '') + (g.level ? ' nível ' + g.level : '') +
+      ' por ' + show(price) + ' ' + currency(cur) + '.');
+    return true;
+  }
+
+  // Duas passadas: a primeira consulta os preços e já anuncia o que com certeza merece a vaga. A segunda
+  // preenche o que sobrou, da mais valiosa para a menos.
+  async function sell(j) {
+    await recall();
+    await enter('mine');
+    if (locked()) return 6 * HOUR;
+    await receive();
+    const [used, limit] = valueOf('#panel .rkp-h .mk-slots b').split('/').map(Number);
+    let free = limit - used;
+    // Segurar o botão de anunciar depende da animação, que para com a guia escondida.
+    if (!(free > 0)) return HOUR;
+    if (!visible()) return 10 * MIN;
+    const goods = (await surplus(j)).slice(0, 18), waiting = [];
+    const announce = async (g, floor) => {
+      const result = await offer(g, floor);
+      if (result === true) free--;
+      if (result === 'full') free = 0;
+      return result;
+    };
+    for (const [i, g] of goods.entries()) {
+      if (free <= 0) break;
+      if (await announce(g, goods[i + free]?.value || 0) === 'later') waiting.push(g);
+    }
+    waiting.sort((a, b) => b.value - a.value);
+    for (const g of waiting) if (free > 0) await announce(g, 0);
+    return HOUR;
+  }
+
+  // Lê os anúncios com os filtros do próprio Mercado. "Ver mais anúncios" busca outra página no servidor.
+  const cards = () => all('#panel .mk-grid .mkc[data-act="mkOpen"]');
+  async function filter(key, value) {
+    const select = () => $('#panel select[data-chg="mkF"][data-k="' + key + '"]');
+    if (!select() || select().value === String(value)) return;
+    select().value = String(value);
+    select().dispatchEvent(new Event('change', { bubbles: true }));
+    await settled();
+  }
+  async function scan({ kind, mode, cur, rank, pages }) {
+    await enter('buy');
+    const extra = ['slot', 'role', 'stat', 'pot', 'lv'].some(key => $('#panel select[data-chg="mkF"][data-k="' + key + '"]')?.value);
+    if (extra || $('#panel input[data-inp="mkq"]')?.value) { click($('#panel [data-act="mkClear"]')); await settled(); }
+    const chip = $('#panel [data-act="mkKind"][data-v="' + kind + '"]');
+    if (!chip) return [];
+    if (!chip.matches('.on')) { click(chip); await settled(); }
+    await filter('r', rank);
+    await filter('cur', cur);
+    await filter('mode', mode);
+    await filter('sort', mode === 'auc' ? 'end' : 'new');
+    for (let i = 0; i < pages; i++) {
+      const more = $('#panel [data-act="mkMore"]'), n = cards().length;
+      if (!ready(more)) break;
+      report('Mercado', 'Comparando ' + n + ' anúncios.');
+      click(more);
+      await until(() => cards().length > n || !$('#panel [data-act="mkMore"]'), 15000);
+      await settled();
+    }
+    return cards().map(parseOffer).filter(Boolean);
+  }
+  function linesOf(el) {
+    const lines = [''];
+    (function walk(node) {
+      for (const child of node?.childNodes || []) {
+        if (child.nodeName === 'BR') lines.push('');
+        else if (child.nodeType === 3) lines[lines.length - 1] += child.textContent;
+        else walk(child);
+      }
+    })(el);
+    return lines.map(line => line.trim()).filter(Boolean);
+  }
+  const SHORT = { ATQ: 'atk', DEF: 'def', VAT: 'as', VMO: 'ms', CRT: 'crit', SUP: 'sup' };
+  function parseOffer(card) {
+    const price = $('.mkc-p .mk-cur', card), title = valueOf('.mkc-n b', card), small = valueOf('.mkc-n small', card);
+    if (card.matches('.mine') || !price) return null;
+    const found = { id: card.dataset.id, rank: rankOf(card), title, name: title.replace(/\s*\+\d+$/, ''), sealed: card.dataset.vs === '1',
+      cur: price.matches('.dia') ? 'dia' : 'gold', price: figure(text(price)) };
+    if (!(found.price > 0) || !(found.rank >= 0)) return null;
+    const auction = $('.mkc-auc', card), left = text(auction).match(/· (\d+) (min|h|d)$/);
+    if (auction) Object.assign(found, { auction: true, bids: Number(text(auction).match(/(\d+) lance/)?.[1]), top: /maior lance/.test(valueOf('.mkc-p', card)),
+      left: left ? Number(left[1]) * { min: 1, h: 60, d: 1440 }[left[2]] : Infinity });
+    const hero = small.match(/^(\S+) · Nv (\d+)$/);
+    if (hero) {
+      const base = Object.fromEntries(all('.mkc-b i', card).map(el => text(el).split(' ')).map(([key, value]) => [SHORT[key], Number(value)]));
+      return { ...found, kind: 'hero', role: hero[1], level: Number(hero[2]), potential: Number(valueOf('.mkc-pot b', card)), base };
+    }
+    if (!power.SLOTS.includes(small)) return null;
+    return { ...found, ...power.parseItem({ name: found.name, slot: small, rank: found.rank, lines: linesOf($('.mkc-l', card)) }), kind: 'item' };
+  }
+
+  // Cada diamante precisa render ao menos 0,5% do Poder da equipe, contando os próximos 14 dias. Abaixo
+  // disso, guardar para uma oferta melhor rende mais. Ouro parado segue a mesma régua.
+  const WORTH = 0.005, SMALL = 0.0025;
+  const cost = (o, price = o.price) => o.cur === 'dia' ? price : price / GOLD;
+  function gainOf(o, { team, shop, rate, tiers, home = {} }) {
+    if (o.kind === 'item') return { gain: shop.gain(o) };
+    // Personagem repetido só entra no lugar da própria cópia.
+    const twin = team.findIndex(h => h.name === o.name);
+    // Só DPS cresce mais com raridade menor (evolucao.js).
+    const outs = team.map((h, i) => i).filter(i => team[i].role === o.role && (twin < 0 || i === twin) && ((tiers && o.role === 'DPS') || o.rank >= team[i].rank));
+    const best = outs.map(i => ({ gain: power.swapGain(team, shop.kits, i, o, rate), out: team[i] })).sort((a, b) => b.gain - a.gain)[0];
+    return best ? { ...best, gain: best.gain - (home[o.role] || 0) } : { gain: -1 };
+  }
+  const label = o => o.title + ' ' + power.RARITY[o.rank] + (o.level ? ' nível ' + o.level : '');
+
+  // Reserva para renovar o VIP quando ele estiver perto do fim.
+  async function budget(j) {
+    const { bought } = await chrome.storage.local.get('bought');
+    const vip = j.options.vip && bought?.account === account() && bought.until - Date.now() < 12 * DAY ? 25 : 0;
+    return { dia: Math.max(0, wallet('dia') - vip), gold: Math.max(0, wallet('gold') * 0.99 - Math.max(150000, j.budget.keep)) };
+  }
+
+  async function openOffer(o) {
+    const card = $('#panel .mk-grid .mkc[data-act="mkOpen"][data-id="' + o.id + '"]');
+    if (!ready(card)) return false;
+    click(card);
+    const top = await until(() => sheet('.mkm-top.r' + o.rank), 5000);
+    await wait(250);
+    if (top && valueOf('b', top) === o.title) return true;
+    await closeSheet();
+    return false;
+  }
+  async function buyOne(o) {
+    if (!await openOffer(o)) return false;
+    const button = () => sheet('[data-act="mkBuy"][data-id="' + o.id + '"]');
+    const asked = button()?.dataset.confirm?.match(/ por ([\d,]+[KMBT]?) (diamantes|de ouro)\?$/);
+    // O preço da pergunta precisa ser o mesmo que decidiu a compra.
+    if (!ready(button()) || !asked || figure(asked[1]) !== o.price || asked[2] !== currency(o.cur)) { await closeSheet(); return false; }
+    report('Mercado', 'Comprando ' + label(o) + ' por ' + show(o.price) + ' ' + currency(o.cur) + '.');
+    click(button());
+    await wait(450);
+    if (button()?.dataset.armed !== '1') { await closeSheet(); return false; }
+    const before = wallet(o.cur);
+    const result = await act(() => click(button()), /Compra feita|^Compra no mercado/, () => wallet(o.cur) <= before - o.price * 0.97);
+    await wait(900);
+    await settled();
+    if (!result.ok) { log.fail('buy', result.line || 'sem confirmação', { name: o.title, price: o.price, cur: o.cur, heard: result.heard }); await closeSheet(); }
+    // Sem resposta clara, para por aqui: repetir poderia comprar duas vezes.
+    if (!result.ok && !result.line) defer('Compra sem confirmação na tela. Confira o Histórico do Mercado.', 6 * HOUR, true);
+    return result.ok;
+  }
+
+  async function shopping(j) {
+    await recall();
+    const money = await budget(j);
+    if (money.dia < 1 && money.gold < 100000) return 2 * HOUR;
+    // Sem vaga, a compra ficaria presa no Mercado.
+    await routines.room(j, 6);
+    const snapshot = await gear.read();
+    if (!snapshot) return 30 * MIN;
+    // Sem o ritmo de EXP, a projeção escolheria o herói errado.
+    const rate = j.rate = figure(valueOf('.xpm b')) || j.rate || 0;
+    if (!rate && $('.xpm b')) return 5 * MIN;
+    const { team } = snapshot, shop = power.workshop(team, snapshot.items.filter(item => item.reach));
+    const place = { team, shop, rate: rate || 1000, tiers: j.options.tiers };
+    if (j.options.team) place.home = await growth.atHome(j, place);
+    await enter('buy');
+    if (locked()) return 6 * HOUR;
+    // Peças abaixo da pior que a equipe usa não entram na conta.
+    const worst = Math.min(...shop.kits.flatMap(kit => power.SLOTS.map(slot => kit[slot]?.rank ?? 0)));
+    const rounds = [];
+    if (money.dia >= 1) rounds.push({ kind: 'item', cur: 'dia', rank: Math.max(4, Math.min(5, worst + 1)), pages: 7 }, { kind: 'hero', cur: 'dia', rank: '', pages: 5 });
+    if (money.gold >= 100000) rounds.push({ kind: 'item', cur: 'gold', rank: Math.min(5, Math.max(3, worst + 1)), pages: 4 }, { kind: 'hero', cur: 'gold', rank: '', pages: 4 });
+    const bought = [], allowed = kind => kind === 'hero' ? j.options.team : j.options.gear;
+    let best = null;
+    for (const round of rounds.filter(({ kind }) => allowed(kind))) {
+      const seen = await scan({ ...round, mode: 'fix' });
+      const priced = o => {
+        const { gain, out } = gainOf(o, place);
+        return { ...o, gain, out, ratio: gain / cost(o) * (o.sealed ? 1.15 : 1) };
+      };
+      let list = seen.map(priced).filter(o => o.gain > 0).sort((a, b) => b.ratio - a.ratio).slice(0, 80);
+      if (list[0] && !(best?.ratio >= list[0].ratio)) best = list[0];
+      log.add('scan', { ...round, seen: seen.length, top: list[0] && { name: label(list[0]), price: list[0].price, gain: Math.round(list[0].gain * 1e4) / 1e4 } });
+      for (let i = 0; i < 12 && list.length; i++) {
+        const pick = list.find(o => o.price <= money[o.cur] && o.ratio >= WORTH && o.gain >= SMALL);
+        if (!pick) break;
+        list = list.filter(o => o !== pick);
+        const before = wallet(pick.cur);
+        if (!await buyOne(pick)) continue;
+        money[pick.cur] -= pick.price;
+        progress();
+        log.add('buy', { key: label(pick), price: pick.price, cur: pick.cur, gain: Math.round(pick.gain * 1e4) / 1e4, before, after: wallet(pick.cur) });
+        j.rewards.add('item');
+        note('Comprado no Mercado: ' + label(pick) + ' por ' + show(pick.price) + ' ' + currency(pick.cur) + ' (+' + (pick.gain * 100).toFixed(1).replace('.', ',') + '% de Poder).');
+        bought.push(pick);
+        if (pick.kind === 'hero') { await growth.recruit(j, pick); break; }
+        shop.add({ ...pick, id: 'novo' + bought.length });
+        list = list.map(priced).filter(o => o.gain > 0).sort((a, b) => b.ratio - a.ratio);
+      }
+    }
+    if (j.options.bids) await bidding(j, place, money);
+    if (bought.length) return 30 * MIN;
+    if (best && !j.saving) {
+      j.saving = true;
+      note('Mercado conferido. A melhor oferta era ' + label(best) + ' por ' + show(best.price) + ' ' + currency(best.cur) + ', e guardar rende mais por enquanto.');
+    }
+    return 2 * HOUR;
+  }
+
+  // Lances só no fim do leilão, sempre o mínimo, até o valor que a peça tem para a equipe.
+  const NEAR = 60;
+  async function placeBid(j, o, limit, slot) {
+    if (!await openOffer(o)) return false;
+    const field = sheet('#mkB'), button = () => sheet('[data-act="mkBid"][data-id="' + o.id + '"]');
+    const least = Number(field?.min);
+    if (!field || !ready(button()) || !(least > 0) || least > limit) { await closeSheet(); return false; }
+    field.value = String(least);
+    report('Mercado', 'Lance de ' + show(least) + ' ' + currency(o.cur) + ' em ' + label(o) + '.');
+    // Lance alto pede outra confirmação do jogo. Como sempre damos o mínimo, ela não aparece.
+    const result = await act(() => click(button()), /Lance registrado/, () => !modal() && !!$('#panel .mkc[data-id="' + o.id + '"] .mkc-my.top'));
+    await wait(600);
+    await closeSheet();
+    if (!result.ok) { log.fail('bid', result.line || 'sem confirmação', { name: o.title, price: least }); return false; }
+    memory.bids[o.id] = { at: Date.now(), limit, price: least, cur: o.cur, name: label(o), slot,
+      hero: o.kind === 'hero' && { name: o.name, rank: o.rank, level: o.level, potential: o.potential, out: o.out } };
+    keep();
+    progress();
+    log.add('bid', { key: label(o), price: least, cur: o.cur, limit });
+    note('Lance de ' + show(least) + ' ' + currency(o.cur) + ' em ' + label(o) + '. Vou até ' + show(limit) + '.');
+    return least;
+  }
+  async function bidding(j, place, money) {
+    // Um lance por espaço ou função: ganhar todos não pode sobrar peça.
+    const taken = new Set(Object.values(memory.bids).map(bid => bid.slot));
+    let placed = 0;
+    for (const kind of ['item', 'hero'].filter(kind => kind === 'hero' ? j.options.team : j.options.gear)) {
+      const seen = await scan({ kind, cur: '', rank: 5, mode: 'auc', pages: 5 });
+      const open = seen.filter(o => o.left <= NEAR).map(o => {
+        const { gain, out } = gainOf(o, place), next = o.top ? Math.max(o.price + 1, Math.ceil(o.price * 1.05)) : o.price;
+        // O teto deixa 20% de folga sobre o que a mesma melhora valeria em compra direta.
+        return { ...o, gain, out, next, worth: gain / (WORTH * 1.2) * (o.cur === 'dia' ? 1 : GOLD) };
+      }).filter(o => o.gain >= SMALL * 2 && o.next <= Math.min(o.worth, money[o.cur])).sort((a, b) => b.gain / cost(b, b.next) - a.gain / cost(a, a.next));
+      log.add('scan', { kind: 'auc ' + kind, seen: seen.length, open: open.length, top: open[0] && { name: label(open[0]), next: open[0].next, gain: Math.round(open[0].gain * 1e4) / 1e4 } });
+      for (const o of open.slice(0, 8)) {
+        const slot = o.slot || o.role;
+        if (taken.has(slot) || taken.size >= 4) continue;
+        const paid = await placeBid(j, o, Math.floor(Math.min(o.worth, money[o.cur])), slot);
+        if (paid) { taken.add(slot); money[o.cur] -= paid; placed++; }
+      }
+    }
+    if (placed) j.due.bids = Date.now() + 12 * MIN;
+  }
+  // Se alguém passou o lance, cobre de novo pelo mínimo enquanto couber no teto.
+  async function bids(j) {
+    await recall();
+    if (!Object.keys(memory.bids).length) return 6 * HOUR;
+    await enter('bids');
+    const money = await budget(j), rows = all('#panel .mkr.bid');
+    for (const [id, bid] of Object.entries(memory.bids)) {
+      const row = rows.find(el => $('[data-act="mkOpen"][data-id="' + id + '"]', el));
+      if (!row) {
+        // Acabou. Se ganhou, a peça já chegou ao inventário e o herói à reserva.
+        delete memory.bids[id];
+        if (bid.hero) await growth.recruit(j, bid.hero);
+        else j.rewards.add('item');
+        continue;
+      }
+      const passed = figure(text($('i.bad', row)).match(/([\d,]+[KMBT]?)$/)?.[1]);
+      if (!(passed > 0) || passed * 1.05 > bid.limit) continue;
+      const open = $('button[data-act="mkOpen"][data-id="' + id + '"]', row);
+      if (!ready(open)) continue;
+      click(open);
+      await until(() => sheet('#mkB'), 5000);
+      await wait(250);
+      const field = sheet('#mkB'), least = Number(field?.min), button = sheet('[data-act="mkBid"][data-id="' + id + '"]');
+      if (field && ready(button) && least > 0 && least <= bid.limit && least - bid.price <= money[bid.cur]) {
+        field.value = String(least);
+        const result = await act(() => click(button), /Lance registrado/, () => !modal() &&
+          all('#panel .mkr.bid').some(el => $('[data-act="mkOpen"][data-id="' + id + '"]', el) && $('i.ok', el)));
+        if (result.ok) {
+          bid.price = least;
+          log.add('bid', { key: bid.name, price: least, cur: bid.cur, limit: bid.limit, again: true });
+          note('Cobri o lance em ' + bid.name + ' com ' + show(least) + ' ' + currency(bid.cur) + '.');
+        }
+        await wait(500);
+      }
+      await closeSheet();
+    }
+    keep();
+    return Object.keys(memory.bids).length ? 8 * MIN : 6 * HOUR;
+  }
+
+  return { sell, shopping, bids };
 }
 (() => {
   'use strict';
@@ -1579,7 +2746,11 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     gifts: { tab: 'loja', first: 30000, run: j => activities.gifts(j) },
     tower: { tab: 'torre', first: 35000, run: j => activities.adventure(j, 'tower') },
     vip: { tab: 'loja', first: 45000, run: j => growth.vip(j) },
-    refine: { tab: 'forja', first: 60000, run: j => routines.refine(j) }
+    refine: { tab: 'forja', first: 60000, run: j => routines.refine(j) },
+    clean: { tab: 'itens', first: 75000, run: j => routines.tidy(j) },
+    bids: { tab: 'mercado', first: 90000, run: j => market.bids(j) },
+    market: { tab: 'mercado', first: 100000, run: j => market.sell(j) },
+    shop: { tab: 'mercado', first: 120000, run: j => market.shopping(j) }
   };
   const tray = key => $('#hudTray button' + (key === 'ovo' ? '[data-act="etrOpen"][data-n="1"]' :
     key === 'dungeon' ? '[data-act="trayOpenD"]' : '[data-act="trayOpen"][data-k="' + key + '"]'));
@@ -1737,8 +2908,12 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   const kit = { $, all, text, ready, click, wait, until, go, modal, active, report, note, hold, defer, progress,
     visible, log, account };
   const routines = createRoutines(kit);
-  const activities = createActivities({ ...kit, amount: routines.amount });
-  const growth = createGrowth({ ...kit, amount: routines.amount, confirmOne: routines.confirmOne });
+  const tools = { ...kit, amount: routines.amount, confirmOne: routines.confirmOne };
+  const power = createPower();
+  const gear = createGear(tools, power);
+  const activities = createActivities(tools);
+  const growth = createGrowth(tools, power, gear);
+  const market = createMarket(tools, power, gear, growth, routines);
   const hasTab = tab => ready($('#tabs .nv[data-tab="' + tab + '"]'));
 
   async function closeResult() {
@@ -2006,7 +3181,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     })) hold('Resultado inesperado. Confira os baús antes de continuar.');
     for (const reward of all('#cxgGrid .cxi[data-act]:not(.sold):not(:disabled)', box)) {
       if (reward.dataset.act === 'hero') growth.arrived(j, reward);
-      else if (reward.dataset.act === 'item') j.rewards.add('item');
+      else if (reward.dataset.act === 'item' && !(Number(reward.className.match(/\br(\d)\b/)?.[1]) < j.gearFloor)) j.rewards.add('item');
     }
     debit(j, cells.length);
     j.lastResult = box;
@@ -2019,20 +3194,21 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   }
 
   async function optimize(j) {
-    if (j.options.gear) {
-      await closeResult();
-      await go('jogar');
-      const power = () => text($('#partyBar #pbPow'));
-      const initial = power();
-      report('Equipamentos', 'Aplicando os melhores itens por função.');
-      click($('#partyBar .pb-acts button[data-act="bestItems"]'));
-      j.rewards.clear();
-      await wait(900);
-      if (modal()) waitForScreen();
-      if (initial && power() && power() !== initial) note('Poder da equipe: ' + initial + ' → ' + power());
-    }
     j.rewards.clear();
     j.sinceUpdate = 0;
+    if (j.options.gear) {
+      await closeResult();
+      if (await gear.arrange(j)) return;
+      // Sem os atributos na tela, fica com o botão do jogo.
+      await go('jogar');
+      const now = () => text($('#partyBar #pbPow'));
+      const initial = now();
+      report('Equipamentos', 'Aplicando os melhores itens por função.');
+      click($('#partyBar .pb-acts button[data-act="bestItems"]'));
+      await wait(900);
+      if (modal()) waitForScreen();
+      if (initial && now() && now() !== initial) note('Poder da equipe: ' + initial + ' → ' + now());
+    }
   }
 
   function nextCycle(j) {
@@ -2052,7 +3228,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       if (!error?.defer) throw error;
       deferred(Date.now() + error.ms);
       if (error.line) note(error.line);
-      const close = $('.mclose[data-act="closeModal"]', $('.item-modal,.hm2', modal())?.closest('#modal'));
+      const close = $('.mclose[data-act="closeModal"]', $('.item-modal,.hm2,.mkm,.picks', modal())?.closest('#modal'));
       if (ready(close)) click(close);
     }
   }
