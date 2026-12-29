@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.0
+// @version     2.7.1
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -2259,15 +2259,16 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     } finally { watcher.disconnect(); }
   }
 
+  // Cada anúncio e cada filtro pede outra leitura ao servidor, e elas entram em fila. Uma só pode levar 25 s.
   const refresh = () => $('#panel [data-act="mkRefresh"]');
-  const settled = async (ms = 20000) => { await wait(350); return until(() => ready(refresh()), ms); };
+  const settled = async (ms = 75000) => { await wait(350); return until(() => ready(refresh()), ms); };
   const locked = () => !!$('#panel .mkp .mk-cert');
   async function enter(tab) {
     await go('mercado');
     const button = await until(() => $('#panel [data-act="mkTab"][data-v="' + tab + '"]'), 9000);
     if (!ready(button)) defer('O Mercado não abriu. Tento de novo em 30 min.', 30 * MIN);
     if (!button.matches('.on')) { click(button); await wait(400); }
-    if (!await settled()) defer('O Mercado está demorando para responder. Tento de novo em 30 min.', 30 * MIN);
+    if (!await settled()) defer('O Mercado está demorando para responder. Tento de novo em 5 min.', 5 * MIN);
   }
   async function closeSheet() {
     const close = $('.mclose[data-act="closeModal"]', modal() || null) || $('[data-act="closeModal"]', modal() || null);
