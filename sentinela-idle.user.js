@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.4
+// @version     2.7.5
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -500,10 +500,10 @@ function createPower() {
     return references.get(key);
   }
 
-  // hero: { role, rank, level, base: { atk, def, as, ms, crit, sup } }. Os pets ficam de fora: multiplicam
-  // tudo por igual e somem em qualquer comparação.
+  // hero: { role, rank, level, base: { atk, def, as, ms, crit, sup }, pet }. Na comparação de peças e heróis
+  // o pet fica de fora: ele muda pouco a ordem e troca de dono junto.
   function powerOf(hero, items) {
-    const raw = { hp: 0, ...hero.base }, mods = {};
+    const raw = { hp: 0, ...hero.base }, mods = { ...hero.pet };
     const bonus = bonusOf(items);
     for (const { stats, mods: extra } of [...items, bonus]) {
       for (const key in stats) raw[key] = (raw[key] || 0) + stats[key];
@@ -534,8 +534,9 @@ function createPower() {
 
   // Distribui as peças para a equipe somar o máximo de Poder. O botão do jogo soma ganhos em %, e por
   // isso já deu a melhor arma ao tanque. Aqui 1% do herói mais forte vale mais que 1% do mais fraco.
-  // O bônus de EXP vale só pelo maior anel da equipe, até 30%, e conta como Poder futuro.
-  const XP_CAP = 0.3, FEW = 6, RING = 'Acessório';
+  // O bônus de EXP vale só pelo maior anel da equipe, até 30%. Conta como Poder futuro: cada 1% de EXP vira
+  // perto de 2% de Poder em 14 dias (expWorth).
+  const XP_CAP = 0.3, FEW = 6, RING = 'Acessório', ahead = exp => (1 + exp) ** 2;
   const expBonus = item => Math.min(XP_CAP, item?.mods.xpGain || 0);
   function workshop(heroes, items) {
     const fixed = item => item.pinned && heroes.some(h => h.id === item.owner);
@@ -543,7 +544,7 @@ function createPower() {
     const locked = (h, slot) => items.find(i => i.slot === slot && i.owner === h.id && fixed(i));
     const wear = (h, kit) => powerOf(h, Object.values(kit).filter(Boolean)) * (h.factor || 1);
     const total = kits => heroes.reduce((sum, h, i) => sum + wear(h, kits[i]), 0) *
-      (1 + Math.max(0, ...kits.map(kit => expBonus(kit[RING]))));
+      ahead(Math.max(0, ...kits.map(kit => expBonus(kit[RING]))));
     const ranked = list => list.sort((a, b) => b.value - a.value);
 
     // Com as outras vagas paradas, testa todas as combinações das melhores peças de uma vaga.
@@ -565,9 +566,9 @@ function createPower() {
       const used = new Set();
       let best = null;
       (function walk(i, sum, exp, picked) {
-        if (best && (sum + rest[i]) * (1 + cap) <= best.score * (1 + 1e-9)) return;
+        if (best && (sum + rest[i]) * ahead(cap) <= best.score * (1 + 1e-9)) return;
         if (i === heroes.length) {
-          const score = sum * (1 + exp);
+          const score = sum * ahead(exp);
           if (!best || score > best.score * (1 + 1e-9)) best = { score, picked };
           return;
         }
@@ -698,6 +699,36 @@ function createPower() {
     const exp = rate * 1440 * day * (1 + day / 10), pieces = Object.values(kit).filter(Boolean);
     return powerOf({ ...hero, level: levelAfter(hero, exp) }, pieces) / powerOf({ ...out, level: levelAfter(out, exp) }, pieces);
   }
+  // Linhas de um pet (docs/08, 8.1.7). EXP, ouro e movimento valem para a equipe e só pelo maior.
+  const PET = [['petDmg', /^Dano \+/], ['petHp', /^Vida \+/], ['dmgRed', /^Redução de dano/], ['healPow', /^Cura/], ['shieldPow', /^Escudo/],
+    ['critDmg', /^Dano crítico/], ['bossDmg', /^Dano em chefes/], ['abilPow', /^Habilidades/], ['cdr', /^Recarga/], ['dodge', /^Esquiva/],
+    ['buffDur', /^Duração de efeitos/], ['bufPow', /^Força de buff/], ['debPow', /^Força de debuff/], ['teamExp', /^EXP da equipe/]];
+  function parsePet(lines) {
+    const pet = {};
+    for (const line of lines) {
+      const key = PET.find(([, pattern]) => pattern.test(line))?.[0], value = line.match(/\+([\d,]+)%/);
+      if (key && value) pet[key] = number(value[1]) / 100;
+    }
+    return pet;
+  }
+  // Quanto 1% a mais de EXP vira de Poder em 14 dias. Passa de 1 porque cada nível custa pouco perto do total.
+  function expWorth(heroes, kits, rate) {
+    const total = exp => heroes.reduce((sum, h, i) => sum + powerOf({ ...h, level: levelAfter(h, exp) }, Object.values(kits[i]).filter(Boolean)), 0);
+    return over(rate, exp => Math.log(total(exp * 1.1) / total(exp))) / Math.log(1.1);
+  }
+  // Ganho de um pet a mais: o melhor dos cinco lugares, contando a EXP que a equipe ganha ou perde.
+  function kennel(heroes, kits, pets, rate) {
+    const ring = Math.max(0, ...kits.map(kit => expBonus(kit[RING]))), worth = expWorth(heroes, kits, rate);
+    const wear = (i, pet) => powerOf({ ...heroes[i], pet }, Object.values(kits[i]).filter(Boolean));
+    const best = list => Math.max(0, ...list.map(pet => pet?.teamExp || 0));
+    const place = pet => {
+      const now = heroes.map((_, i) => wear(i, pets[i])), all = now.reduce((a, b) => a + b, 0), exp = best(pets);
+      return heroes.map((_, i) => ({ i, gain: Math.log((all - now[i] + wear(i, pet)) / all) +
+        worth * Math.log((1 + ring + best(pets.map((p, k) => k === i ? pet : p))) / (1 + ring + exp)) })).sort((a, b) => b.gain - a.gain)[0];
+    };
+    return { gain: pet => place(pet).gain, add(pet) { const { i } = place(pet); pets = pets.map((p, k) => k === i ? pet : p); } };
+  }
+
   // A carta da reserva só mostra o Poder sem itens. Acha o atributo que, igual nos seis, daria o mesmo valor.
   function guessBase({ role, rank, level, bare }) {
     let low = 1, high = 200;
@@ -726,7 +757,8 @@ function createPower() {
     }));
   }
 
-  return { RARITY, SLOTS, STATS, parseItem, powerOf, levelAfter, workshop, swapGain, ratioAfter, guessBase, grade, refinePlan, refineGain };
+  return { RARITY, SLOTS, STATS, parseItem, powerOf, levelAfter, workshop, swapGain, ratioAfter, guessBase, grade, refinePlan, refineGain,
+    parsePet, expWorth, kennel };
 }
 // Inventário, Forja e Coleção. Só interage pela interface do jogo.
 // As regras vêm de docs/02-itens-forja.md e docs/01-herois.md.
@@ -2576,6 +2608,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       const base = Object.fromEntries(all('.mkc-b i', card).map(el => text(el).split(' ')).map(([key, value]) => [SHORT[key], Number(value)]));
       return { ...found, kind: 'hero', role: hero[1], level: Number(hero[2]), potential: Number(valueOf('.mkc-pot b', card)), base };
     }
+    if (small === 'Pet') return { ...found, kind: 'pet', pet: power.parsePet(linesOf($('.mkc-l', card))) };
     if (!power.SLOTS.includes(small)) return null;
     return { ...found, ...power.parseItem({ name: found.name, slot: small, rank: found.rank, lines: linesOf($('.mkc-l', card)) }), kind: 'item',
       refine: Number(title.match(/\+(\d+)$/)?.[1]) || 0 };
@@ -2585,8 +2618,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   // disso, guardar para uma oferta melhor rende mais. Ouro parado segue a mesma régua.
   const WORTH = 0.005, SMALL = 0.0025;
   const cost = (o, price = o.price) => o.cur === 'dia' ? price : price / GOLD;
-  function gainOf(o, { team, shop, rate, tiers, home = {} }) {
+  function gainOf(o, { team, shop, rate, tiers, pets, home = {} }) {
     if (o.kind === 'item') return { gain: shop.gain(o) };
+    if (o.kind === 'pet') return { gain: pets.gain(o.pet) };
     // Personagem repetido só entra no lugar da própria cópia.
     const twin = team.findIndex(h => h.name === o.name);
     // Só DPS cresce mais com raridade menor (evolucao.js).
@@ -2632,6 +2666,14 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     // Sem resposta clara, para por aqui: repetir poderia comprar duas vezes.
     if (!result.ok && !result.line) defer('Compra sem confirmação na tela. Confira o Histórico do Mercado.', 6 * HOUR, true);
     return result.ok;
+  }
+
+  // Os pets que os cinco heróis usam hoje, para saber o que outro acrescenta.
+  async function petsOf({ team, shop, rate }) {
+    await go('pets');
+    if (!await until(() => $('#panel .pt-card'), 6000)) return null;
+    const cards = all('#panel .pt-card').map(card => ({ owner: $('.pt-eq', card)?.title.replace(/^Equipado em /, ''), pet: power.parsePet(all('li', card).map(text)) }));
+    return power.kennel(team, shop.kits, team.map(h => cards.find(c => c.owner === h.name)?.pet), rate);
   }
 
   // Com ouro sobrando, fragmento de refino costuma ser o que mais rende por diamante. O plano de refino da
@@ -2683,6 +2725,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const { team } = snapshot, shop = power.workshop(team, snapshot.items.filter(item => item.reach));
     const place = { team, shop, rate: rate || 1000, tiers: j.options.tiers };
     if (j.options.team) place.home = await growth.atHome(j, place);
+    if (j.options.pets) place.pets = await petsOf(place);
     await enter('buy');
     if (locked()) return 6 * HOUR;
     // Peças abaixo da pior que a equipe usa não entram na conta.
@@ -2690,7 +2733,8 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const rounds = [];
     if (money.dia >= 1) rounds.push({ kind: 'item', cur: 'dia', rank: Math.max(4, Math.min(5, worst + 1)), pages: 7 }, { kind: 'hero', cur: 'dia', rank: '', pages: 5 });
     if (money.gold >= 100000) rounds.push({ kind: 'item', cur: 'gold', rank: Math.min(5, Math.max(3, worst + 1)), pages: 4 }, { kind: 'hero', cur: 'gold', rank: '', pages: 4 });
-    const bought = [], allowed = kind => kind === 'hero' ? j.options.team : j.options.gear;
+    if (money.dia >= 1) rounds.push({ kind: 'pet', cur: 'dia', rank: 3, pages: 3 });
+    const bought = [], allowed = kind => ({ hero: j.options.team, item: j.options.gear, pet: place.pets })[kind];
     let best = null;
     // Fragmento que rende o dobro do mínimo vem antes de tudo. Os outros só com o que sobrar.
     bought.push(...await fragments(j, place, money, WORTH * 2));
@@ -2712,16 +2756,25 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
         money[pick.cur] -= pick.price;
         progress();
         log.add('buy', { key: label(pick), price: pick.price, cur: pick.cur, gain: Math.round(pick.gain * 1e4) / 1e4, before, after: wallet(pick.cur) });
-        j.rewards.add('item');
-        note('Comprado no Mercado: ' + label(pick) + ' por ' + show(pick.price) + ' ' + currency(pick.cur) + ' (+' + (pick.gain * 100).toFixed(1).replace('.', ',') + '% de Poder).');
+        note('Comprado no Mercado: ' + (pick.kind === 'pet' ? 'pet ' : '') + label(pick) + ' por ' + show(pick.price) + ' ' + (pick.price === 1 ? 'diamante' : currency(pick.cur)) +
+          ' (+' + (pick.gain * 100).toFixed(1).replace('.', ',') + '% de Poder' + (pick.pet?.teamExp ? ' em 14 dias).' : ').'));
         bought.push(pick);
         if (pick.kind === 'hero') { await growth.recruit(j, pick); break; }
-        shop.add({ ...pick, id: 'novo' + bought.length });
+        if (pick.kind === 'pet') {
+          place.pets.add(pick.pet);
+          j.petsAt = null;
+          j.due.pets = Date.now() + 3000;
+        } else {
+          j.rewards.add('item');
+          shop.add({ ...pick, id: 'novo' + bought.length });
+        }
         list = list.map(priced).filter(o => o.gain > 0).sort((a, b) => b.ratio - a.ratio);
       }
     }
     bought.push(...await fragments(j, place, money, WORTH));
     if (j.options.bids) await bidding(j, place, money);
+    // Deixa os filtros como o jogador costuma encontrar.
+    if (ready($('#panel [data-act="mkClear"]'))) click($('#panel [data-act="mkClear"]'));
     if (bought.length) return 30 * MIN;
     if (best && !j.saving) {
       j.saving = true;
