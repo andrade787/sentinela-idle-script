@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.11
+// @version     2.7.12
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -431,7 +431,7 @@ function createPower() {
     ['shieldPow', /escudos absorvem \+([\d,]+)%/], ['bossDmg', /\+([\d,]+)% de dano contra mini bosses e bosses/],
     ['dmgRed', /Recebe ([\d,]+)% a menos de dano/], ['dodge', /\+([\d,]+)% de chance de esquiva/],
     ['critDmg', /\+([\d,]+)% de dano crítico/], ['xpGain', /\+([\d,]+)% de EXP para a equipe/],
-    ['goldGain', /\+([\d,]+)% de ouro para a equipe/], ['debDmg', /\+([\d,]+)% de dano em inimigos enfraquecidos/],
+    ['goldGain', /\+([\d,]+)% de ouro para a equipe/], ['moveSpd', /\+([\d,]+)% de velocidade de movimento da equipe/], ['debDmg', /\+([\d,]+)% de dano em inimigos enfraquecidos/],
     ['debPow', /efeitos negativos ficam ([\d,]+)% mais fortes/], ['bufPow', /bônus de ataque para a equipe ficam ([\d,]+)% mais fortes/]
   ];
   const number = text => Number(text.replace(',', '.'));
@@ -507,7 +507,8 @@ function createPower() {
 
   // hero: { role, rank, level, base: { atk, def, as, ms, crit, sup }, pet }. Na comparação de peças e heróis
   // o pet fica de fora: ele muda pouco a ordem e troca de dono junto.
-  function powerOf(hero, items) {
+  const powerOf = (hero, items) => measure(hero, items).power;
+  function measure(hero, items) {
     const raw = { hp: 0, ...hero.base }, mods = { ...hero.pet };
     const bonus = bonusOf(items);
     for (const { stats, mods: extra } of [...items, bonus]) {
@@ -519,7 +520,7 @@ function createPower() {
     const mine = parts(hero.role, core(hero.role, MULT[hero.rank], raw, hero.level, mods), mods);
     let sum = 0, total = 0;
     for (const key in weight) { sum += weight[key] * Math.log(mine[key] / ref.parts[key]); total += weight[key]; }
-    return ref.power * Math.exp(sum / total);
+    return { power: ref.power * Math.exp(sum / total), raw };
   }
 
   // EXP somada do nível 1 até cada nível, sem o fator da raridade.
@@ -544,13 +545,25 @@ function createPower() {
   // 0,2% por 1%), então, na comparação com ele, o bônus de EXP vale 1,5.
   const XP_CAP = 0.3, FEW = 6, RING = 'Acessório', ahead = exp => (1 + exp) ** 1.5;
   const expBonus = item => Math.min(XP_CAP, item?.mods.xpGain || 0);
+  // Por ponto, medido em sete dias no motor do jogo: o Suporte de um Amplificador fortalece os DPS, e a equipe
+  // anda na média das cinco velocidades, então Movimento em qualquer herói vira EXP (docs/10).
+  const SUPPORT = 0.0003, MOVE = 0.0002;
+  // "Velocidade de movimento da equipe" soma entre todas as peças e encurta a caminhada, que é quase metade de
+  // cada luta repetida. O ganho satura: 17% rendem perto de 4% de EXP, e os 15% seguintes, menos de 2%.
+  const moveBonus = item => item?.mods.moveSpd || 0, stride = move => 1 + 0.1 * (1 - Math.exp(-5 * Math.min(0.5, move)));
   function workshop(heroes, items) {
+    let strength = 0;
     const fixed = item => item.pinned && heroes.some(h => h.id === item.owner);
     const free = Object.fromEntries(SLOTS.map(slot => [slot, items.filter(i => i.slot === slot && !fixed(i))]));
     const locked = (h, slot) => items.find(i => i.slot === slot && i.owner === h.id && fixed(i));
-    const wear = (h, kit) => powerOf(h, Object.values(kit).filter(Boolean)) * (h.factor || 1);
+    // Suporte e Movimento das peças entram como parte do Poder da equipe inteira.
+    const wear = (h, kit) => {
+      const { power, raw } = measure(h, Object.values(kit).filter(Boolean)), more = key => raw[key] - h.base[key];
+      return power * (h.factor || 1) + strength * (MOVE * more('ms') + (h.role === 'Amplificador' ? SUPPORT * more('sup') : 0));
+    };
+    const moves = (kits, except) => kits.reduce((sum, kit) => sum + SLOTS.reduce((n, slot) => n + (slot === except ? 0 : moveBonus(kit[slot])), 0), 0);
     const total = kits => heroes.reduce((sum, h, i) => sum + wear(h, kits[i]), 0) *
-      ahead(Math.max(0, ...kits.map(kit => expBonus(kit[RING]))));
+      ahead(Math.max(0, ...kits.map(kit => expBonus(kit[RING])))) * stride(moves(kits));
     const ranked = list => list.sort((a, b) => b.value - a.value);
 
     // Com as outras vagas paradas, testa todas as combinações das melhores peças de uma vaga.
@@ -562,29 +575,31 @@ function createPower() {
       const choices = lists.map((options, i) => {
         const keep = options.slice(0, FEW);
         const ring = slot === RING && options.reduce((best, o) => expBonus(o.item) > expBonus(best?.item) ? o : best, null);
-        for (const extra of [ring, options.find(o => !o.item), options.find(o => o.item === kits[i][slot])]) if (extra && !keep.includes(extra)) keep.push(extra);
+        const quick = options.filter(o => moveBonus(o.item)).sort((a, b) => moveBonus(b.item) - moveBonus(a.item)).slice(0, 3);
+        for (const extra of [ring, ...quick, options.find(o => !o.item), options.find(o => o.item === kits[i][slot])]) if (extra && !keep.includes(extra)) keep.push(extra);
         return ranked(keep);
       });
       const others = slot === RING ? 0 : Math.max(0, ...kits.map(kit => expBonus(kit[RING])));
       // O que ainda dá para somar com os próximos heróis. Corta os caminhos que já não alcançam o melhor.
       const rest = choices.map((_, i) => choices.slice(i).reduce((sum, options) => sum + options[0].value, 0)).concat(0);
+      const faster = choices.map((_, i) => choices.slice(i).reduce((sum, options) => sum + Math.max(...options.map(o => moveBonus(o.item))), 0)).concat(0);
       const cap = slot === RING ? Math.max(0, ...choices.flat().map(o => expBonus(o.item))) : others;
       const used = new Set();
       let best = null;
-      (function walk(i, sum, exp, picked) {
-        if (best && (sum + rest[i]) * ahead(cap) <= best.score * (1 + 1e-9)) return;
+      (function walk(i, sum, exp, move, picked) {
+        if (best && (sum + rest[i]) * ahead(cap) * stride(move + faster[i]) <= best.score * (1 + 1e-9)) return;
         if (i === heroes.length) {
-          const score = sum * ahead(exp);
+          const score = sum * ahead(exp) * stride(move);
           if (!best || score > best.score * (1 + 1e-9)) best = { score, picked };
           return;
         }
         for (const { item, value } of choices[i]) {
           if (item && used.has(item)) continue;
           if (item) used.add(item);
-          walk(i + 1, sum + value, Math.max(exp, slot === RING ? expBonus(item) : 0), [...picked, item]);
+          walk(i + 1, sum + value, Math.max(exp, slot === RING ? expBonus(item) : 0), move + moveBonus(item), [...picked, item]);
           if (item) used.delete(item);
         }
-      })(0, 0, others, []);
+      })(0, 0, others, moves(kits, slot), []);
       return best;
     }
     function improve(start) {
@@ -602,6 +617,7 @@ function createPower() {
     }
     const kitOf = pick => heroes.map(h => Object.fromEntries(SLOTS.map(slot => [slot, pick(h, slot) || null])));
     const now = kitOf((h, slot) => items.find(i => i.slot === slot && i.owner === h.id)), bare = kitOf(locked);
+    strength = heroes.reduce((sum, h, i) => sum + powerOf(h, Object.values(now[i]).filter(Boolean)), 0);
     // O bônus de conjunto só aparece com a segunda peça, então cada conjunto também serve de ponto de partida.
     const starts = [now, bare];
     heroes.forEach((h, i) => {
@@ -694,6 +710,9 @@ function createPower() {
   const lift = h => h.role !== 'Amplificador' ? 0 :
     0.37 + 0.0021 * h.base.sup + 0.0016 * h.base.ms + EASE[h.rank] - (h.name === 'Seraphine' ? 0.07 : 0);
   function swapGain(heroes, kits, out, hero, rate) {
+    // Trocar um Amplificador treinado por um novato custa dano até ele alcançar o nível. Conta como estará amanhã.
+    const soon = h => levelAfter(h, rate * 1440), both = hero.role === 'Amplificador' && heroes[out].role === hero.role;
+    const delay = both ? 0.05 * Math.max(0, 1 - soon(hero) / soon(heroes[out])) : 0;
     const seats = heroes.map((_, i) => i).filter(i => i === out || heroes[i].role === hero.role);
     return over(rate, exp => {
       const later = h => {
@@ -705,7 +724,7 @@ function createPower() {
       const table = seats.map(i => seats.map(later(heroes[i])));
       const now = rest + deal(table);
       table[seats.indexOf(out)] = seats.map(later(hero));
-      return Math.log((rest + deal(table)) / now) + lift(hero) - lift(heroes[out]);
+      return Math.log((rest + deal(table)) / now) + lift(hero) - lift(heroes[out]) - delay;
     });
   }
   // Quantas vezes o Poder de quem sai, com as mesmas peças, daqui a alguns dias.
@@ -2211,17 +2230,18 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
 
   // Repetir um chefe rende de 30% a 60% mais EXP que as outras fases. Qual deles, medido no simulador do jogo
   // com equipes de 50 mil a 38 milhões de Poder: a EXP da luta cresce em linha reta com o mundo, e a luta dura
-  // 22 s mais um tanto que depende de quanto o chefe pede do Poder da equipe. Pedindo mais de 80%, uma equipe
-  // com novatos perde, e sem "Avançar sozinho" o jogo repete a mesma derrota sem parar.
-  const FIT = 0.8, STRETCH = 1.2, WALK = 22, PACE = 75;
-  const lasts = (share, pace = wall?.pace || PACE) => WALK + pace * share ** 1.2;
+  // uns 17 s mais um tanto por ponto do Poder que o chefe pede. Pedindo mais de 80%, uma equipe com novatos perde,
+  // e sem "Avançar sozinho" o jogo repete a mesma derrota sem parar.
+  const FIT = 0.8, STRETCH = 1.2, WALK = 17, PACE = 50;
+  const lasts = (share, slope = wall?.slope || PACE) => WALK + slope * share;
   // Chefe que pede ao menos 65% do Poder ainda dá Baú Dourado, Vermelho e fragmentos. A folga cobre o
   // crescimento até a próxima conferida.
   const LOOT = 1.4, pays = (need, strength) => strength * 1.03 <= need * 2 / 1.3;
   // A mais de 30 fases da fronteira o jogo corta a EXP. Por isso avançar tudo o que dá deixa a conta mais lenta:
   // em 14 dias, segurar a fronteira até isso não custar EXP rendeu quase o dobro de EXP e 5 vezes o Poder.
   const faded = far => far <= 30 ? 1 : Math.max(0.3, 1 - 0.7 * (far - 30) / 120);
-  const GO = 0.98, HALT = 0.955;
+  // Só avança quando não custa nada. Aceitar 2% de perda por mundo dava um terço a menos de Poder em sete dias.
+  const GO = 0.999, HALT = 0.985;
   // Quanto pede o chefe de cada mundo, do Normal ao Inferno, em milhares (CAL no código do jogo). Poupa abrir
   // o mapa mundo a mundo e mostra o que vem depois da fronteira.
   const ASKS = ('1.91 3.06 4.57 5.62 6.73 8 9.44 11.1 12.9 15.1 17.2 19.6 22.2 25.2 28.4 32.1 36.1 40.5 64.3 102 108 ' +
@@ -2339,7 +2359,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       return HOUR;
     }
     const known = wall?.front === front ? wall : null, again = repeating() && known;
-    const next = { front, need, limit: wall?.limit, pace: wall?.pace, used: wall?.pace, loot: pays(best.need, strength), asks: best.need, share: best.need / strength, at: strength, world,
+    const next = { front, need, limit: wall?.limit, slope: wall?.slope, used: wall?.slope, loot: pays(best.need, strength), asks: best.need, share: best.need / strength, at: strength, world,
       since: again ? known.since : Date.now(), power: again ? known.power : Math.max(strength, known?.power || 0) };
     if (again && known.world === world) { setWall(next); return 5 * MIN; }
     const before = valueOf('.xpm b');
@@ -2382,14 +2402,14 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       await setAuto(true);
       const advance = $('#panel [data-act="goFront"]');
       if (ready(advance)) click(advance);
-      setWall({ front, need, limit: wall.limit, pace: wall.pace, power: known?.power || 0, since: Date.now() });
+      setWall({ front, need, limit: wall.limit, slope: wall.slope, power: known?.power || 0, since: Date.now() });
       j.front = { text: front, since: Date.now() };
       note('Campanha: de volta à fronteira ' + front + ' para tentar avançar.');
       return QUICK * 1.05;
     }
     j.front ||= { text: front, since: Date.now() };
     // O melhor chefe muda junto com o Poder da equipe e com o ritmo das lutas.
-    if (first || !(Math.abs(strength / wall.at - 1) < 0.04) || Math.abs((wall.pace || PACE) / (wall.used || PACE) - 1) > 0.15) return settle(j, front, strength, need, held);
+    if (first || !(Math.abs(strength / wall.at - 1) < 0.04) || Math.abs((wall.slope || PACE) / (wall.used || PACE) - 1) > 0.15) return settle(j, front, strength, need, held);
     if (j.trial?.world !== wall.world || j.trial.wins === undefined) {
       j.trial = { world: wall.world, since: Date.now(), ...await tally() };
       return TRIAL;
@@ -2398,11 +2418,11 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const result = await tally();
     if (!result) return 30 * MIN;
     const wins = result.wins - j.trial.wins, losses = result.losses - j.trial.losses, rate = valueOf('.xpm b');
-    log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow'), time: Math.round(result.time), pace: Math.round(wall.pace || PACE), held });
+    log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow'), time: Math.round(result.time), pace: Math.round(wall.slope || PACE), held });
     // Em chefe muito fácil sobra só a caminhada, e a conta não diz nada sobre a equipe.
     if (result.time && wall.asks >= strength * 0.1) {
-      const pace = Math.min(150, Math.max(40, (result.time - WALK) / (wall.asks / strength) ** 1.2));
-      setWall({ ...wall, pace: wall.pace ? (wall.pace + pace) / 2 : pace });
+      const slope = Math.min(150, Math.max(20, (result.time - WALK) / (wall.asks / strength)));
+      setWall({ ...wall, slope: wall.slope ? (wall.slope + slope) / 2 : slope });
     }
     if (wins + losses < 2) return TRIAL;
     // Um mundo abaixo rende só uns 3% menos. Perder uma luta em cinco custa 25%, então qualquer sinal de derrota já desce.
