@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.8.1
+// @version     2.8.2
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -1838,7 +1838,7 @@ function createGear({ $, all, text, ready, click, wait, until, go, modal, report
 // Builds, pets, presentes, masmorras e Torre. Só interage pela interface.
 // Cada rotina devolve em quantos milissegundos quer ser chamada de novo.
 function createActivities({ $, all, text, ready, click, wait, until, go, modal, active, report, note, defer,
-  progress, visible, amount, closeEgg, capacity, log }, easy) {
+  progress, visible, amount, closeEgg, capacity, account, log }, easy) {
   const MIN = 60000, HOUR = 60 * MIN;
   const valueOf = (selector, root) => text($(selector, root));
   const badge = tab => $('#tabs .nv[data-tab="' + tab + '"] .tb');
@@ -2128,10 +2128,18 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     return worthTrying(j, key, o) ? { button, name: text(button), key, ...o } : null;
   }
 
+  // Reiniciar não muda a força da equipe: as derrotas valem de uma sessão para outra.
+  async function losses(j) {
+    if (j.recalled) return;
+    j.recalled = true;
+    const { lost } = await chrome.storage.local.get('lost');
+    if (lost?.account === account()) for (const [key, ours] of lost.list) if (!j.lost.has(key)) j.lost.set(key, ours);
+  }
   async function adventure(j, kind) {
     const tower = kind === 'tower';
     const name = tower ? 'Torre' : 'Masmorras';
     report(name, 'Verificando poder e entradas.');
+    await losses(j);
     await go(tower ? 'torre' : 'masmorras');
     await until(() => $(tower ? '#panel .tw-main' : '#panel .dgrid'), 4500);
     await wait(800);
@@ -2165,6 +2173,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       progress();
     } else {
       j.lost.set(f.key, f.ours);
+      chrome.storage.local.set({ lost: { account: account(), list: [...j.lost].slice(-40) } });
       j.due[f.kind] = Date.now() + (f.kind === 'dungeon' ? 20000 : 10 * MIN);
     }
     note(f.name + ': ' + line, false, f.kind);
@@ -3013,6 +3022,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     for (const key of ['tries', 'quotes', 'bids']) {
       for (const [id, record] of Object.entries(memory[key])) if (Date.now() - record.at > 5 * DAY) delete memory[key][id];
     }
+    // Até a 2.8.1, o preço guardado de herói treinado seguia o menor anúncio de qualquer nível.
+    if (memory.fair !== 2) for (const key of Object.keys(memory.quotes)) if (key.startsWith('h.')) delete memory.quotes[key];
+    memory.fair = 2;
     return memory;
   }
   const keep = () => chrome.storage.local.set({ market: memory });
@@ -3166,7 +3178,11 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   // preços caem. Um anúncio só pode ser engano: fica no meio do caminho. Cada volta sem venda baixa 25%.
   function priceOf(quote, g, cur) {
     const { sold, ask } = quote || {}, cut = 0.75 ** (g.tried?.n || 0);
-    if (g.kind === 'hero' && !sold?.near) return (ask?.n >= 3 ? ask.min : heroPrice(g, cur, sold?.med)) * cut;
+    // O "à venda agora" separa herói por potencial, e não por nível: um nível 1 por 1 diamante não compete com um 74
+    // que vende por 16. Treinado pede o que pedem hoje no nível dele, entre a metade e o meio das vendas parecidas.
+    const trained = g.kind === 'hero' && g.level >= 30;
+    if (trained && sold?.near) return Math.min(sold.med, Math.max(usual(g, cur) || sold.med, Math.ceil(sold.med / 2))) * cut;
+    if (g.kind === 'hero' && !sold?.near) return (ask?.n >= 3 && !trained ? ask.min : heroPrice(g, cur, sold?.med)) * cut;
     if (!sold && !(ask?.n >= 3)) return 0;
     let price = !sold ? ask.min : g.grade > 0.85 ? sold.hi : g.grade < 0.6 ? Math.min(sold.med, sold.lo * 1.2) : sold.med;
     if (ask && ask.min < price) price = ask.n >= 3 && g.grade <= 0.85 ? ask.min : Math.sqrt(price * ask.min);
