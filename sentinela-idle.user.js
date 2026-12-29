@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.9
+// @version     2.7.10
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -2181,6 +2181,18 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // em 14 dias, segurar a fronteira até isso não custar EXP rendeu quase o dobro de EXP e 5 vezes o Poder.
   const faded = far => far <= 30 ? 1 : Math.max(0.3, 1 - 0.7 * (far - 30) / 120);
   const GO = 0.98, HALT = 0.955;
+  // Quanto pede o chefe de cada mundo, do Normal ao Inferno, em milhares (CAL no código do jogo). Poupa abrir
+  // o mapa mundo a mundo e mostra o que vem depois da fronteira.
+  const ASKS = ('1.91 3.06 4.57 5.62 6.73 8 9.44 11.1 12.9 15.1 17.2 19.6 22.2 25.2 28.4 32.1 36.1 40.5 64.3 102 108 ' +
+    '116 125 136 148 161 175 189 204 220 238 257 278 301 325 351 379 411 528 677 728 794 875 969 1080 ' +
+    '1210 1350 1520 1710 1930 2180 2460 2780 3150 3560 4030 4560 5160 6910 9240 10200 11400 12900 14700 ' +
+    '16900 19500 22500 26200 30500 36300 43300 51600 61700 73800 88300 106000 127000 152000 207000 282000 ' +
+    '316000 361000 418000 490000 579000 689000 825000 993000 1.2e6 1.46e6 1.78e6 2.18e6 2.68e6 3.29e6 ' +
+    '4.06e6 5e6 6.17e6 7.63e6 9.43e6 1.17e7').split(' ').map(n => n * 1000);
+  const charted = () => {
+    const node = $('#panel .m2-node.boss');
+    return Math.abs(amount(valueOf('small', node)) / ASKS[(Number(node?.dataset.s) - 9) / 10] - 1) < 0.06;
+  };
   // As equipes costumam vencer a fronteira com uns 60% do Poder pedido. Abaixo de 50%, nem vale tentar.
   const REACH = 0.6, HOPELESS = 0.5;
   // Fronteira que já venceu esta equipe ganha uma luta só de teste, que leva cerca de um minuto.
@@ -2212,10 +2224,11 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!isle.matches('.on')) { click(isle); await wait(450); }
     return $('#panel .m2-node.boss.done[data-s="' + (world * 10 + 9) + '"]');
   }
-  // Quanto cada chefe pede não muda. Lê uma vez por sessão.
+  // Se o jogo mudar os números, a tabela deixa de bater com a tela, e o mapa é lido uma vez por sessão.
   const needs = {};
   async function bosses(stage) {
     const top = Math.floor(stage / 10), list = [];
+    if (charted() && ASKS[top]) return ASKS.map((need, world) => ({ world, need })).slice(Math.max(0, top - 13), top).reverse();
     let moved = false;
     for (let world = top - 1; world >= Math.max(0, top - 13); world--) {
       if (!(needs[world] > 0)) {
@@ -2241,10 +2254,19 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const list = await bosses(stage), best = richest(beatable(list, strength), strength, stage);
     return best || list.filter(b => b.need <= strength * STRETCH).pop() || null;
   }
+  // O melhor chefe depois da fronteira, entre os que a equipe já deve vencer. No fim de cada dificuldade os
+  // chefes ficam duas vezes mais fortes, e sem olhar adiante a campanha pararia nesse degrau por dias.
+  function beyond(stage, strength) {
+    if (!charted()) return 0;
+    const top = Math.floor(stage / 10), reach = Math.min(0.5, wall?.limit?.need ? 0.9 * wall.limit.need / wall.limit.power : 0.5);
+    return richest(ASKS.map((need, world) => ({ world, need })).slice(top, top + 15).filter(b => b.need <= strength * reach), strength, 0)?.value || 0;
+  }
   // Parte da EXP que sobraria com a fronteira um mundo à frente, contra o melhor chefe sem corte nenhum.
   async function keeps(stage, strength) {
     const list = beatable(await bosses(stage), strength);
-    return list.length ? richest(list, strength, stage + 10).value / richest(list, strength, 0).value : 1;
+    if (!list.length) return 1;
+    const free = richest(list, strength, 0).value;
+    return beyond(stage, strength) >= free ? 1 : richest(list, strength, stage + 10).value / free;
   }
   // O próprio jogo conta vitórias e derrotas de cada fase: Relatório > Rendimento por fase.
   async function tally() {
@@ -2276,7 +2298,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       return HOUR;
     }
     const known = wall?.front === front ? wall : null, again = repeating() && known;
-    const next = { front, need, limit: wall?.limit, pace: wall?.pace, used: wall?.pace, loot: pays(best.need, strength), share: best.need / strength, at: strength, world,
+    const next = { front, need, limit: wall?.limit, pace: wall?.pace, used: wall?.pace, loot: pays(best.need, strength), asks: best.need, share: best.need / strength, at: strength, world,
       since: again ? known.since : Date.now(), power: again ? known.power : Math.max(strength, known?.power || 0) };
     if (again && known.world === world) { setWall(next); return 5 * MIN; }
     const before = valueOf('.xpm b');
@@ -2336,8 +2358,9 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!result) return 30 * MIN;
     const wins = result.wins - j.trial.wins, losses = result.losses - j.trial.losses, rate = valueOf('.xpm b');
     log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow'), time: Math.round(result.time), pace: Math.round(wall.pace || PACE), held });
-    if (result.time && needs[wall.world] > 0) {
-      const pace = Math.min(150, Math.max(40, (result.time - WALK) / (needs[wall.world] / strength) ** 1.2));
+    // Em chefe muito fácil sobra só a caminhada, e a conta não diz nada sobre a equipe.
+    if (result.time && wall.asks >= strength * 0.1) {
+      const pace = Math.min(150, Math.max(40, (result.time - WALK) / (wall.asks / strength) ** 1.2));
       setWall({ ...wall, pace: wall.pace ? (wall.pace + pace) / 2 : pace });
     }
     if (wins + losses < 2) return TRIAL;
@@ -2597,8 +2620,10 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   // Sem venda de herói no mesmo nível, o jogo mostra a mediana de qualquer nível, que não serve para um nível 1.
   // Aí vale o que os outros pedem hoje. Se ninguém vende parecido, só herói já treinado vale a vaga.
   function heroPrice(h, cur, med) {
-    const half = Math.ceil((med || 0) / 2), going = usual(h, cur);
-    return going ? Math.max(going, half) : cur === 'dia' && !usual(h, 'gold') && h.level >= 60 ? half : 0;
+    const half = Math.ceil((med || 0) / 2), going = usual(h, cur), inGold = usual(h, 'gold');
+    // Quem sai por uns 35 mil de ouro não vende por diamante, mesmo que outros também peçam.
+    if (cur === 'dia' && inGold && inGold < GOLD / 10) return 0;
+    return going ? Math.max(going, half) : cur === 'dia' && !inGold && h.level >= 60 ? half : 0;
   }
   // Peça boa pede o topo da faixa. As outras acompanham o menor anúncio, porque a faixa olha 30 dias e os
   // preços caem. Um anúncio só pode ser engano: fica no meio do caminho. Cada volta sem venda baixa 25%.
@@ -2669,7 +2694,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
       return false;
     }
     // Se voltar sem venda, a próxima tentativa pede menos. Depois de quatro, desiste.
-    memory.tries[sign] = { at: Date.now(), n: tried.n + 1, price, cur, done: tried.n >= 3, fair: true };
+    memory.tries[sign] = { at: Date.now(), n: tried.n + 1, price, cur, done: tried.n >= 3, fair: 2 };
     keep();
     progress();
     log.add('list', { kind: g.kind, name: g.name, rank: g.rank, refine: g.refine, level: g.level, price, cur });
@@ -2713,11 +2738,12 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     const field = await until(() => sheet('#mkNP'), 4000), save = sheet('[data-act="mkPriceGo"][data-id="' + ad.id + '"]');
     if (!field || !ready(save)) { await closeSheet(); return false; }
     field.value = String(price);
-    const result = await act(() => click(save), /Valor atualizado/);
+    // Duas mudanças seguidas têm o mesmo aviso, e o jogo não o repete. O preço novo na lista também confirma.
+    const result = await act(() => click(save), /Valor atualizado/, () => !modal() && figure(valueOf('.mkr-in small .mk-cur', rowOf(ad) || null)) === price);
     await free();
     await closeSheet();
     if (!result.ok) { log.fail('price', result.line || 'sem confirmação', { name: ad.title, price }); return false; }
-    if (ad.key) memory.tries[ad.key] = { ...ad.tried, price, at: Date.now(), fair: true };
+    if (ad.key) memory.tries[ad.key] = { ...ad.tried, price, at: Date.now(), fair: 2 };
     log.add('price', { name: ad.title, from: ad.price, price, cur: ad.cur });
     note('Preço de ' + ad.title + ' ' + power.RARITY[ad.rank] + ' no Mercado: de ' + ad.price + ' para ' + price + ' ' + currency(ad.cur) + '.');
     return true;
@@ -2725,9 +2751,9 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   // Herói anunciado por um preço que só vale para nível alto: corrige, ou devolve à reserva se não vale a vaga.
   async function review(ads) {
     let freed = 0;
-    for (const ad of ads.filter(ad => ad.kind === 'hero' && ad.cur === 'dia' && !ad.tried.fair)) {
+    for (const ad of ads.filter(ad => ad.kind === 'hero' && ad.cur === 'dia' && ad.tried.fair !== 2)) {
       const price = Math.floor(heroPrice(ad, 'dia', ad.price));
-      if (price >= ad.price) { memory.tries[ad.key] = { ...ad.tried, fair: true }; continue; }
+      if (price >= ad.price) { memory.tries[ad.key] = { ...ad.tried, fair: 2 }; continue; }
       if (price >= 1) await reprice(ad, price);
       else if (await withdraw(ad)) {
         freed++;
