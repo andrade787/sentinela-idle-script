@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.8.3
+// @version     2.8.4
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -2753,8 +2753,15 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const value = yieldOf(boss, strength, stage);
     return best?.value >= value ? best : { ...boss, value };
   }, null);
+  // Quem perdeu para um chefe que pedia 55% do Poder perde também para outro que peça 60%. A parte aceita recomeça
+  // abaixo da que venceu a equipe, 3% se ela quase ganhou e 15% se perdeu todas, e sobe 3% por hora, enquanto os
+  // novatos ganham nível. Em 29/12, sem isso, a equipe pulou do Mundo 10 para o 15 e passou minutos só perdendo.
+  function bold() {
+    const { need, power, at, beaten = 0 } = wall?.limit || {};
+    return need ? Math.min(FIT, need / power * (0.97 - 0.12 * beaten + 0.03 * (Date.now() - at) / HOUR)) : FIT;
+  }
   // Chefe que já derrotou esta equipe só volta a ser opção com 10% mais Poder.
-  const beatable = (list, strength) => list.filter(b => b.need <= strength * FIT &&
+  const beatable = (list, strength) => list.filter(b => b.need <= strength * bold() &&
     !(wall?.limit && b.world >= wall.limit.world && strength < wall.limit.power * 1.1));
   async function bestBoss(stage, strength) {
     const list = await bosses(stage), best = richest(beatable(list, strength), strength, stage);
@@ -2831,11 +2838,12 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     note((held ? 'Fronteira segurada em ' + front : 'Campanha travada em ' + front) + ' até uns ' + short(next.back) + ' de Poder. ' + (held ? 'Antes disso, avançar cortaria a EXP. ' : '') +
       'Repetindo o chefe do ' + worldName(world) + ', que dá mais EXP' + (next.loot ? ', baús e fragmentos.' : '.'));
     await wait(900);
-    j.trial = { world, before, since: Date.now(), ...await tally() };
-    return TRIAL;
+    j.trial = { world, before, fresh: true, since: Date.now(), ...await tally() };
+    return TRIAL / 2;
   }
   async function farm(j) {
     await loaded;
+    if (wall?.limit) wall.limit.at ||= Date.now();
     await go('jogar');
     const front = valueOf('#panel [data-act="goFront"] b');
     const strength = power();
@@ -2873,12 +2881,15 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       j.trial = { world: wall.world, since: Date.now(), ...await tally() };
       return TRIAL;
     }
-    if (Date.now() - j.trial.since < TRIAL) return TRIAL;
+    // Chefe novo é conferido também no meio do teste: duas derrotas já bastam para descer.
+    const early = Date.now() - j.trial.since < TRIAL;
+    if (early && !j.trial.fresh) return TRIAL;
     const result = await tally();
     if (!result) return 30 * MIN;
     const wins = result.wins - j.trial.wins, losses = result.losses - j.trial.losses, rate = valueOf('.xpm b');
     // O jogo zerou o Relatório: a contagem recomeça daqui.
     if (wins < 0 || losses < 0) { j.trial = { ...j.trial, ...result, since: Date.now() }; return TRIAL; }
+    if (early && !(losses > 1 && wins < losses * 20)) return TRIAL / 2;
     log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow'), time: Math.round(result.time), pace: Math.round(wall.slope || PACE), held });
     // Em chefe muito fácil sobra só a caminhada, e a conta não diz nada sobre a equipe.
     if (result.time && wall.asks >= strength * 0.1) {
@@ -2889,7 +2900,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     // Um mundo abaixo rende só uns 3% menos. Perder uma luta em cinco custa 25%, então qualquer sinal de derrota já desce.
     if (losses && wins < losses * 20) {
       note('O chefe do ' + worldName(wall.world) + ' venceu ' + losses + ' de ' + (wins + losses) + ' lutas. Desço para um mais fácil.');
-      setWall({ ...wall, limit: { world: wall.world, power: strength, need: amount(valueOf('#panel .m2-node.boss.here small')) || undefined } });
+      setWall({ ...wall, limit: { world: wall.world, power: strength, need: amount(valueOf('#panel .m2-node.boss.here small')) || wall.asks, at: Date.now(), beaten: losses / (wins + losses) } });
       return settle(j, front, strength, need, held);
     }
     if (j.trial.before !== undefined) {
