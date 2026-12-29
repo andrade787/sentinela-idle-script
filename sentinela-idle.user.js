@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.1
+// @version     2.7.2
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -1847,8 +1847,10 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!wanted) return null;
     const hero = reserve.find(h => ['name', 'rank', 'potential'].every(key => h[key] === wanted[key]) && h.level >= wanted.level);
     const out = party.find(m => m.id === wanted.out);
-    if (hero || Date.now() - wanted.at > 24 * HOUR) await chrome.storage.local.remove('recruit');
-    return hero && out && !party.some(m => m !== out && m.name === hero.name) ? { hero, out } : null;
+    // Se a equipe ainda não aguenta a troca, ele espera na reserva, com cadeado (guard).
+    const now = sum(party.map(m => m.power)), early = hero && out && now - out.power + hero.power < now * CARRY;
+    if ((hero && !early) || Date.now() - wanted.at > 72 * HOUR) await chrome.storage.local.remove('recruit');
+    return hero && out && !early && !party.some(m => m !== out && m.name === hero.name) ? { hero, out } : null;
   }
   // O melhor que a reserva já oferece de graça para cada função. Uma compra só vale pelo que passa disso.
   async function atHome(j, { team: crew, shop, rate }) {
@@ -2261,13 +2263,16 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
 
   // Cada anúncio e cada filtro pede outra leitura ao servidor, e elas entram em fila. Uma só pode levar 25 s.
   const refresh = () => $('#panel [data-act="mkRefresh"]');
-  const settled = async (ms = 75000) => { await wait(350); return until(() => ready(refresh()), ms); };
+  const settled = async (ms = 75000) => { await wait(350); return until(() => refresh() && !refresh().disabled, ms); };
   const locked = () => !!$('#panel .mkp .mk-cert');
   async function enter(tab) {
     await go('mercado');
     const button = await until(() => $('#panel [data-act="mkTab"][data-v="' + tab + '"]'), 9000);
     if (!ready(button)) defer('O Mercado não abriu. Tento de novo em 30 min.', 30 * MIN);
     if (!button.matches('.on')) { click(button); await wait(400); }
+    // Moeda, tipo de venda e "Limpar" ficam escondidos atrás de "+ Mais filtros".
+    const more = $('#panel .rp-more');
+    if (ready(more) && !ready(refresh()) && !refresh()?.disabled) { click(more); await wait(300); }
     if (!await settled()) defer('O Mercado está demorando para responder. Tento de novo em 5 min.', 5 * MIN);
   }
   async function closeSheet() {
@@ -2286,7 +2291,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
         .map(el => ({ why: valueOf('span', el), value: figure(valueOf('.mk-cur', el)), cur: $('.mk-cur.dia', el) ? 'dia' : 'gold' }));
       report('Mercado', 'Recebendo ' + lines.length + (lines.length === 1 ? ' venda.' : ' vendas.'));
       click(button);
-      if (!await until(() => !row.isConnected && ready(refresh()), 20000)) break;
+      if (!await until(() => !row.isConnected && refresh() && !refresh().disabled, 75000)) break;
       got.push(...(button.dataset.act === 'mkRecvAll' ? lines : lines.slice(0, 1)));
       await wait(500);
     }
@@ -2349,12 +2354,13 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     return { ask: ask && { min: figure(ask[1]), n: Number(ask[2]) },
       sold: price && range && { med: Number(price.dataset.v), lo: figure(range[1]), hi: figure(range[2]), n: Number(count?.[1]) } };
   }
-  // Peça boa pede o topo da faixa. As outras acompanham o menor anúncio. Cada volta sem venda baixa 25%.
+  // Peça boa pede o topo da faixa. As outras acompanham o menor anúncio, porque a faixa olha 30 dias e os
+  // preços caem. Um anúncio só pode ser engano: fica no meio do caminho. Cada volta sem venda baixa 25%.
   function priceOf(quote, g) {
     const { sold, ask } = quote || {};
     if (!sold && !(ask?.n >= 3)) return 0;
     let price = !sold ? ask.min : g.grade > 0.85 ? sold.hi : g.grade < 0.6 ? Math.min(sold.med, sold.lo * 1.2) : sold.med;
-    if (ask && ask.min < price) price = g.grade > 0.85 ? (price + ask.min) / 2 : Math.max(ask.min, sold ? sold.lo : 0);
+    if (ask && ask.min < price) price = ask.n >= 3 && g.grade <= 0.85 ? ask.min : Math.sqrt(price * ask.min);
     return price * 0.75 ** (g.tried?.n || 0);
   }
   // Mítico ou melhor pede para segurar o botão. O teclado do jogo faz o mesmo.
