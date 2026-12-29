@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.7.5
+// @version     2.7.6
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -2082,7 +2082,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   const FIT = 0.8, STRETCH = 1.2;
   // As equipes costumam vencer a fronteira com uns 60% do Poder pedido. Abaixo de 50%, nem vale tentar.
   const REACH = 0.6, HOPELESS = 0.5;
-  const STUCK = 8 * MIN, GROWTH = 1.05, RETRY = 3 * HOUR, TRIAL = 4 * MIN;
+  // Fronteira que já venceu esta equipe ganha uma luta só de teste, que leva cerca de um minuto.
+  const STUCK = 8 * MIN, QUICK = 1.6 * MIN, GROWTH = 1.05, RETRY = 3 * HOUR, TRIAL = 4 * MIN;
   let wall = null;
   const loaded = chrome.storage.local.get('farm').then(saved => { wall = saved.farm || null; });
   function setWall(value) {
@@ -2172,11 +2173,13 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     const known = wall?.front === front ? wall : null;
     const need = amount(valueOf('#panel .m2-node.front small')) || known?.need || 0;
     const chance = strength >= need * HOPELESS;
-    const ripe = !known || strength >= Math.max(known.power * GROWTH, need * REACH) || (chance && Date.now() - known.since >= RETRY);
+    // O último chefe que venceu esta equipe diz quanto Poder ela precisa por ponto recomendado.
+    const { limit } = wall || {}, bar = limit?.need ? need / limit.need * limit.power * GROWTH : 0;
+    const ripe = !known || strength >= Math.max(known.power * GROWTH, need * REACH, bar) || (chance && Date.now() - known.since >= RETRY);
     if (auto) {
       if (j.front?.text !== front) j.front = { text: front, since: Date.now() };
       // Fronteira fora de alcance, ou que venceu esta equipe há pouco, não precisa de outra espera.
-      if (chance && Date.now() - j.front.since < STUCK && !(first && !ripe)) return 2 * MIN;
+      if (chance && Date.now() - j.front.since < (known ? QUICK : STUCK) && !(first && !ripe)) return known ? QUICK : 2 * MIN;
       return settle(j, front, strength, need);
     }
     if (ripe) {
@@ -2186,7 +2189,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       setWall({ front, need, limit: wall.limit, power: known?.power || 0, since: Date.now() });
       j.front = { text: front, since: Date.now() };
       note('Campanha: de volta à fronteira ' + front + ' para tentar avançar.');
-      return 5 * MIN;
+      return QUICK * 1.05;
     }
     j.front ||= { text: front, since: Date.now() };
     // O melhor chefe muda junto com o Poder da equipe.
@@ -2200,17 +2203,18 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (!result) return 30 * MIN;
     const wins = result.wins - j.trial.wins, losses = result.losses - j.trial.losses, rate = valueOf('.xpm b');
     log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow') });
-    if (losses > 1 && losses > wins * 0.1) {
+    if (wins + losses < 2) return TRIAL;
+    // Um mundo abaixo rende só uns 3% menos. Perder uma luta em cinco custa 25%, então qualquer sinal de derrota já desce.
+    if (losses && wins < losses * 20) {
       note('O chefe do ' + worldName(wall.world) + ' venceu ' + losses + ' de ' + (wins + losses) + ' lutas. Desço para um mais fácil.');
-      setWall({ ...wall, limit: { world: wall.world, power: strength } });
+      setWall({ ...wall, limit: { world: wall.world, power: strength, need: amount(valueOf('#panel .m2-node.boss.here small')) || undefined } });
       return settle(j, front, strength, need);
     }
-    if (wins + losses < 2) return TRIAL;
     if (j.trial.before !== undefined) {
       note('Chefe do ' + worldName(wall.world) + ': ' + wins + (wins === 1 ? ' vitória, ' : ' vitórias, ') + (losses || 'nenhuma') + (losses > 1 ? ' derrotas.' : ' derrota.') +
         (amount(rate) > 0 ? ' Rende ' + rate + ' de EXP por minuto' + (amount(j.trial.before) > 0 ? ', contra ' + j.trial.before + ' antes.' : '.') : ''));
     }
-    j.trial = { world: wall.world, ...result, since: Date.now() + 25 * MIN };
+    j.trial = { world: wall.world, ...result, since: Date.now() + 8 * MIN };
     return 5 * MIN;
   }
 
