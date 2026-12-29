@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.5.1
+// @version     2.6.0
 // @description Fila de baús e ovos, equipe, inventário e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -120,7 +120,7 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
           <path fill="#482333" d="M1 8h19v2H1z"/><path fill="#ffe9a4" d="M8 7h5v5H8z"/>
         </svg>Sentinela Idle <span>▾</span>
       </button>
-      <div id="update" role="alert" hidden><div><b></b><p>Instale e recarregue o jogo. Recarregar encerra a sessão.</p></div>
+      <div id="update" role="alert" hidden><div><b></b><p>Instale e recarregue o jogo. A sessão continua sozinha.</p></div>
         <a target="_blank" rel="noopener">Atualizar</a></div>
       <article hidden>
         <div id="settings">
@@ -131,16 +131,22 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
             <label><input id="continuous" type="checkbox" checked>Modo contínuo · aguardar novos baús e ovos</label>
             <strong>Equipe</strong>
             <label><input id="builds" type="checkbox" checked>Usar a build de Mapa recomendada pelo jogo</label>
-            <label><input id="team" type="checkbox" checked>Montar melhor equipe ao receber heróis</label>
+            <label><input id="team" type="checkbox" checked>Trocar por heróis da reserva que rendem mais</label>
+            <small>Compara raridade e potencial e passa itens e pet. Quem entra em nível baixo derruba o Poder por algumas horas.</small>
             <label><input id="gear" type="checkbox" checked>Equipar melhores itens após mudanças</label>
-            <label><input id="refine" type="checkbox" checked>Refinar lendários ou melhores equipados até +3</label>
-            <small>Só arma, peitoral, calça e bota, com 100% de sucesso. Usa até 25% do ouro e dos fragmentos por dia.</small>
             <label><input id="pets" type="checkbox" checked>Chocar Ovos Raros e equipar os melhores pets</label>
+            <strong>Campanha</strong>
+            <label><input id="farm" type="checkbox" checked>Repetir o chefe que mais rende quando travar</label>
+            <label><input id="boosts" type="checkbox" checked>Usar os boosts guardados, 1 hora por vez</label>
             <strong>Aventuras · grátis e cotas diárias</strong>
             <label><input id="dungeon" type="checkbox" checked>Masmorras, do nível mais alto que der</label>
             <label><input id="tower" type="checkbox" checked>Torre, andar por andar até travar</label>
-            <label><input id="farm" type="checkbox" checked>Farmar o último chefe quando a campanha travar</label>
             <label><input id="gifts" type="checkbox" checked>Pegar presentes, passe e renda da Torre</label>
+            <strong>Gastos</strong>
+            <label><input id="refine" type="checkbox" checked>Refinar o que mais fortalece a equipe, até +6</label>
+            <small>Arma, peitoral, calça e bota Lendários ou melhores. Acima de +3 pode falhar. Usa os fragmentos e até 60% do ouro do dia.</small>
+            <label><input id="vip" type="checkbox">Manter o VIP com diamantes</label>
+            <small>Compra só quando não há VIP ativo: Pacote Iniciante (10), depois 90 dias (25) ou 30 dias (10). Nada além disso.</small>
             <strong>Quando faltar espaço</strong>
             <label><input id="forge" type="checkbox" checked>Combinar 4 comuns livres na Forja</label>
             <label><input id="prepare" type="checkbox" checked>Abrir espaço para até 30 baús de uma vez na Forja</label>
@@ -252,7 +258,9 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
     if (!settings.continuous && !keys.some(stock) && !settings.tower && !settings.dungeon) {
       return showOptions('Não há estoque para a seleção.');
     }
-    const counts = Object.fromEntries(keys.map(key => [key, Number(limits[key]) || Infinity]));
+    launch(keys, Object.fromEntries(keys.map(key => [key, Number(limits[key]) || Infinity])), settings);
+  };
+  function launch(keys, counts, settings) {
     get('#priority').textContent = keys.length ? 'Prioridade · ' +
       keys.map(key => key === 'dungeon' ? 'Masmorra (M)' : names[key]).join(' → ') : '';
     collapse();
@@ -263,12 +271,17 @@ function createPanel({ names, version, stock, available, advice, start, resume, 
     get('#events').replaceChildren();
     get('#stats').hidden = false;
     start(keys, counts, settings);
-  };
+  }
   get('#resume').onclick = event => { if (event.isTrusted) resume(); };
   get('#stop').onclick = () => stop();
   get('#log').onclick = saveLog;
   return {
     host,
+    // Sessão que a recarga da página interrompeu: mesma fila, com as opções salvas no painel.
+    async restore(keys, counts) {
+      await prefs;
+      launch(keys, counts, values());
+    },
     update(next, url) {
       get('#update b').textContent = 'Versão ' + next + ' disponível';
       get('#update a').href = url;
@@ -671,36 +684,41 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     return (value + (upper ? error : -error)) * factor;
   }
 
-  function budget() {
-    const today = new Date().toDateString();
-    return Object.assign(['gold', 'frag'].map(key => Math.floor(amount(valueOf('#wallet .cur.' + key)) / 4) || 0), { today });
-  }
+  // Fica para o jogador o que ele tinha de ouro no começo do dia, menos 60%.
+  const gold = () => amount(valueOf('#wallet .cur.gold')) || 0;
+  const frags = () => amount(valueOf('#wallet .cur.frag')) || 0;
+  const budget = () => ({ today: new Date().toDateString(), keep: gold() * 0.4 });
 
-  // Pontos médios do item por raridade e custo em fragmentos de cada passo
-  // (docs/02, 1.2 e 4.2). O fragmento custa o mesmo em qualquer raridade, então
-  // rende mais nos itens mais raros. Até +3 nunca falha.
+  // Pontos médios do item, custo de cada passo e quanto ele rende por fragmento, já contando as
+  // falhas e a linha extra do +6 (docs/02, 4.2 e docs/10, "Ouro e fragmentos").
   const POINTS = { 4: 69, 5: 112, 6: 142, 7: 160, 8: 180 };
-  const STEP = [10, 20, 30];
+  const BASE = { 4: 6000, 5: 15000, 6: 40000, 7: 100000, 8: 250000 };
+  const STEPS = [[10, 1, 0.3], [20, 2, 0.15], [30, 4, 0.1], [40, 7, 0.13], [50, 11, 0.14], [60, 16, 0.2]];
   const WORTH = ['arma', 'mouse', 'mousepad', 'teclado'];
-  const gain = p => POINTS[p.rarity] / STEP[p.level];
+  // O mesmo refino vale mais em quem tem mais Poder. O custo pesa pelo que está mais curto no saldo.
+  function worthOf(p) {
+    const [frag, times, rate] = STEPS[p.level];
+    return POINTS[p.rarity] * p.strength * rate * frag / (frag / frags() + BASE[p.rarity] * times / gold());
+  }
 
   async function refine(j) {
     const again = 600000;
     if (j.budget.today !== new Date().toDateString()) j.budget = budget();
-    if (j.budget[0] < 6000 || j.budget[1] < STEP[0]) return 3600000;
-    const party = all('#partyBar .pcard[data-act="hero"]').map(id).filter(safeId);
+    if (gold() - 6000 < j.budget.keep || frags() < 10) return 1800000;
+    const party = all('#partyBar .pcard[data-act="hero"]').filter(el => safeId(id(el)))
+      .map(el => ({ key: id(el), strength: amount(el.title.match(/Poder (\d[\d,]*[KMBT]?)/)?.[1] || '') || 1 }));
     if (!party.length) return again;
     report('Refino', 'Conferindo as peças da equipe.');
     await go('agentes');
-    const worn = new Set();
-    for (const key of party) {
+    const worn = new Map();
+    for (const { key, strength } of party) {
       const hero = byId('#panel .ag-team', 'agSel', key);
       if (!ready(hero)) continue;
       click(hero);
       await wait(250);
       for (const el of all('#panel .ag-detail .eqs[data-tip^="item:"]')) {
         const item = el.dataset.tip.slice(5);
-        if (id(el) === key && safeId(item) && POINTS[rarity(el)] && WORTH.includes(el.dataset.slot)) worn.add(item);
+        if (id(el) === key && safeId(item) && POINTS[rarity(el)] && WORTH.includes(el.dataset.slot)) worn.set(item, strength);
       }
     }
     if (!worn.size) return 1800000;
@@ -708,9 +726,9 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     await forgeTab('refino');
     const level = el => Number(valueOf('.rft', el).replace('+', '') || 0);
     const pieces = all('#panel .fg-list .fg-ic[data-act="fgSel"]').filter(el =>
-      worn.has(id(el)) && $('em', el) && POINTS[rarity(el)] && level(el) < 3
-    ).map(el => ({ id: id(el), level: level(el), rarity: rarity(el) }));
-    pieces.sort((a, b) => gain(b) - gain(a));
+      worn.has(id(el)) && $('em', el) && POINTS[rarity(el)] && level(el) < STEPS.length
+    ).map(el => ({ id: id(el), level: level(el), rarity: rarity(el), strength: worn.get(id(el)) }));
+    pieces.sort((a, b) => worthOf(b) - worthOf(a));
     for (const piece of pieces) {
       const card = byId('#panel .fg-list', 'fgSel', piece.id);
       if (!ready(card) || !$('em', card) || level(card) !== piece.level) continue;
@@ -722,24 +740,23 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
       const button = $('[data-act="fgRefine"]', pane);
       const cost = all('.fg-cost > span > b', pane).map(el => Math.ceil(amount(text(el), true)));
       if (!ready(button) || text(button) !== 'Refinar para +' + (piece.level + 1) ||
-          valueOf('.fg-p b', pane) !== '100%' || !Number.isFinite(cost[0]) || !Number.isFinite(cost[1]) ||
-          !(cost[0] > 0 && cost[0] <= j.budget[1] && cost[1] > 0 && cost[1] <= j.budget[0])) continue;
+          !(parseInt(valueOf('.fg-p b', pane), 10) >= (piece.level < 3 ? 100 : 50)) ||
+          !(cost[0] > 0 && cost[0] <= frags() && cost[1] > 0 && gold() - cost[1] >= j.budget.keep)) continue;
       const name = valueOf('h3', pane);
-      report('Refino garantido', name + ' → +' + (piece.level + 1));
-      j.budget[0] -= cost[1];
-      j.budget[1] -= cost[0];
+      report('Refino · ' + valueOf('.fg-p b', pane), name + ' → +' + (piece.level + 1));
       click(button);
-      const ok = await until(() => {
+      // Acima do +3 a falha tira um nível, e a próxima tentativa ganha chance.
+      const now = await until(() => {
         const updated = byId('#panel .fg-list', 'fgSel', piece.id);
-        return updated && level(updated) === piece.level + 1 && !$('.fu-stage.rf');
+        return updated && level(updated) !== piece.level && !$('.fu-stage.rf') && '+' + level(updated);
       }, 25000);
-      if (!ok) defer('Refino sem confirmação na tela. Releio a Forja em 10 min.', 600000, true);
+      if (!now) defer('Refino sem confirmação na tela. Releio a Forja em 10 min.', 600000, true);
       j.refines++;
       progress();
-      note('Refino concluído: ' + name + '.');
+      note(name + (now === '+' + (piece.level + 1) ? ' refinado para ' : ': o refino falhou e voltou para ') + now + '.');
       await wait(650);
-      // Ainda há orçamento: continua logo na próxima brecha da fila.
-      return j.budget[1] >= STEP[0] ? 20000 : 3600000;
+      // Ainda há saldo: continua logo na próxima brecha da fila.
+      return 20000;
     }
     return 1800000;
   }
@@ -769,7 +786,7 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
       }
       if ($('#panel [data-act="fgExtract"]')) return 'Extrair destrói a peça. O Sentinela mantém essa ação manual.';
       if ($('#panel .fg-cost .fg-p')) return 'Chance de refino: ' + valueOf('#panel .fg-cost .fg-p b') +
-        '. O automático usa arma, peitoral, calça ou bota de raridade Lendária ou melhor, equipada na equipe, com 100% e no máximo +3.';
+        '. O automático usa arma, peitoral, calça ou bota de raridade Lendária ou melhor, equipada na equipe, até +6, começando por quem tem mais Poder.';
       const near = all('#panel .fg-set h4').filter(h => /^(1|3|5)\/6$/.test(valueOf('small', h)))
         .map(h => h.firstChild.textContent.trim());
       if (near.length) return 'Falta uma peça para o próximo bônus destes conjuntos: ' + near.join(', ') + '.';
@@ -777,9 +794,9 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     }
     return '';
   }
-  return { makeSpace, refine, budget, amount, advice };
+  return { makeSpace, refine, budget, amount, advice, confirmOne };
 }
-// Builds, pets, presentes, campanha, masmorras e Torre. Só interage pela interface.
+// Builds, pets, presentes, masmorras e Torre. Só interage pela interface.
 // Cada rotina devolve em quantos milissegundos quer ser chamada de novo.
 function createActivities({ $, all, text, ready, click, wait, until, go, modal, active, report, note, defer,
   progress, visible, amount, log }) {
@@ -820,34 +837,14 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       await wait(350);
     }
     if (applied) {
+      // Itens e pets são escolhidos pela build ativa.
       j.rewards.add('item');
+      j.petsAt = null;
+      j.due.pets = Date.now();
       progress();
       note('Build de Mapa aplicada em ' + applied + (applied === 1 ? ' herói.' : ' heróis.'));
     }
     return 6 * HOUR;
-  }
-
-  // O jogo oferece heróis mais raros da reserva. Raridade vence nível (docs/01), mas
-  // reserva não ganha EXP: troca quem já tem 80% do Poder do titular e segue a fila.
-  async function reserve() {
-    const strength = card => amount(all('small', card).map(text).join(' ').match(/Poder\s+(\d[\d,]*\s*[KMBT]?)/)?.[1] || '');
-    let swapped = 0;
-    for (; swapped < 3; swapped++) {
-      const row = all('.rp2-row', modal()).find(r => {
-        const [current, rarer] = all('.rp2-h', r).map(strength);
-        return rarer >= current * 0.8;
-      });
-      const button = $('[data-act="rarPickOne"]', row || null);
-      if (!row || !ready(button)) break;
-      click(button);
-      await wait(600);
-    }
-    const left = all('.rp2-row', modal()).length;
-    if (swapped) note(swapped + (swapped === 1 ? ' herói mais raro entrou' : ' heróis mais raros entraram') + ' na equipe.');
-    else if (left) note('Há herói mais raro na reserva, ainda fraco. Transferir EXP para ele pode valer a pena.');
-    const close = all('[data-act="closeModal"]', modal()).pop();
-    if (ready(close)) click(close);
-    await wait(400);
   }
 
   // Espera o pet aparecer e fecha a animação, sem abrir outro ovo.
@@ -905,6 +902,12 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     // Primeira visita da sessão ou pet novo desde a última.
     const hatched = j.totals.ovo || 0;
     if (born || j.petsAt !== hatched) {
+      // "Equipar os melhores" ignora o pet de quem só luta na Torre. Solta antes.
+      for (const h of j.towerOnly || []) {
+        const card = all('#panel .pt-card').find(el => $('.pt-eq.r' + h.rank, el)?.title === 'Equipado em ' + h.name);
+        const take = $('[data-act="ptUneq"]', card || null);
+        if (ready(take)) { click(take); await wait(400); }
+      }
       const best = $('#panel [data-act="ptBest"]');
       if (ready(best)) { click(best); await wait(700); }
       j.petsAt = hatched;
@@ -963,68 +966,6 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     return hour === 18 ? 30 * MIN : HOUR;
   }
 
-  // docs/03 e 04: travado na fronteira, repetir o último chefe "à sua altura" rende
-  // cerca de 4 Dourados por hora, além de Vermelhos e Ovos Raros.
-  const STUCK = 30 * MIN, GROWTH = 1.05, RETRY = 3 * HOUR;
-  let farming = null;
-  const loaded = chrome.storage.local.get('farm').then(saved => { farming = saved.farm || null; });
-  function setFarm(value) {
-    farming = value;
-    chrome.storage.local.set({ farm: value });
-  }
-  const autoBox = () => $('#panel input[data-chg="auto"]');
-  async function setAuto(on) {
-    const box = autoBox();
-    if (box.checked === on) return;
-    click(box.closest('label') || box);
-    await wait(400);
-    if (autoBox()?.checked !== on) defer('Não consegui mudar "Avançar sozinho".', 10 * MIN);
-  }
-  async function farm(j) {
-    await loaded;
-    await go('jogar');
-    const front = valueOf('#panel [data-act="goFront"] b');
-    const strength = power();
-    if (!autoBox() || !/^M\d+-F\d+/.test(front) || !(strength > 0)) return 10 * MIN;
-    if (farming) {
-      if (autoBox().checked) { setFarm(null); j.front = null; return 5 * MIN; }
-      const easy = !!$('#panel .m2-node.boss.here .m2-bc.off');
-      if (!easy && front === farming.front && strength < farming.power * GROWTH && Date.now() - farming.since < RETRY) return 5 * MIN;
-      await setAuto(true);
-      const advance = $('#panel [data-act="goFront"]');
-      if (ready(advance)) click(advance);
-      setFarm(null);
-      j.front = null;
-      note('Campanha: de volta à fronteira ' + front + ' para tentar avançar.');
-      return 5 * MIN;
-    }
-    // Avanço desligado pelo jogador: a fase é escolha dele.
-    if (!autoBox().checked) return 10 * MIN;
-    if (j.front?.text !== front) { j.front = { text: front, since: Date.now() }; return 5 * MIN; }
-    if (Date.now() - j.front.since < STUCK) return 5 * MIN;
-    const world = Number(front.match(/^M(\d+)/)[1]) - 1;
-    if (!world) return 30 * MIN;
-    const tier = all('#panel .m2-dt:not(.locked)').pop();
-    if (tier && !tier.matches('.on')) { click(tier); await wait(450); }
-    const isle = $('#panel [data-act="mapWorld"][data-v="' + (world - 1) + '"]');
-    if (!ready(isle)) return 30 * MIN;
-    click(isle);
-    await wait(450);
-    const boss = all('#panel .m2-node.boss.done').pop();
-    if (!ready(boss) || !$('.m2-bc:not(.off)', boss) || Number(boss.dataset.s) % 10 !== 9) {
-      note('Campanha travada em ' + front + ', mas o chefe do Mundo ' + world + ' não dá mais baú. Sigo tentando avançar.');
-      return HOUR;
-    }
-    const stage = boss.dataset.s;
-    await setAuto(false);
-    const target = $('#panel .m2-node.boss.done[data-s="' + stage + '"]');
-    if (!ready(target)) { await setAuto(true); return 10 * MIN; }
-    click(target);
-    setFarm({ front, power: strength, since: Date.now() });
-    note('Campanha travada em ' + front + ' há 30 min. Repetindo o chefe do Mundo ' + world + ' para farmar Dourados.');
-    return 5 * MIN;
-  }
-
   // Perder não gasta entrada na masmorra nem na Torre (docs/04 e 06). Vale tentar um
   // pouco abaixo do recomendado e só repetir a derrota quando a equipe crescer.
   const REACH = 0.75;
@@ -1033,7 +974,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     const ours = amount(valueOf('small', root).split(':').pop());
     return ours > 0 && target > 0 ? { target, ours } : null;
   }
-  const worthTrying = (j, key, o) => o.ours >= o.target * REACH && !(o.ours < j.lost.get(key) * GROWTH);
+  const worthTrying = (j, key, o) => o.ours >= o.target * REACH && !(o.ours < j.lost.get(key) * 1.05);
 
   function dungeonChoice(j) {
     const choices = [];
@@ -1051,6 +992,25 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     // Grátis primeiro. Nas cotas do dia, o nível mais alto dá mais baús por entrada.
     return choices.sort((a, b) => Number(b.free) - Number(a.free) ||
       (a.free ? a.target - b.target : b.target - a.target))[0];
+  }
+  // A Torre guarda equipe e build próprias, copiadas do mapa na primeira visita. Depois de uma troca
+  // no mapa, o herói antigo segue nela sem os itens que passou. A build dela aceita qualquer item.
+  async function towerTeam() {
+    const act = (name, key) => $('#panel .tw-bd [data-act="' + name + '"][data-id="' + key + '"]');
+    const party = all('#partyBar .pcard').map(el => el.dataset.id).filter(Boolean);
+    const own = all('#panel .tw-bd [data-act="twOut"]').map(el => el.dataset.id);
+    const old = own.filter(key => !party.includes(key));
+    if (!party.length || !own.length || (!old.length && own.length >= party.length)) return;
+    for (const key of old) {
+      // Quem ainda tem algum item na Torre fica como está.
+      if ($('#panel .tw-bd[data-pid="' + key + '"] .tw-sl:not(.empty)') || !ready(act('twBest', key))) continue;
+      click(act('twBest', key));
+      await wait(400);
+    }
+    if (!(power() > amount(valueOf('#panel .tw-main .tw-pow small').split(':').pop()))) return;
+    // Sem ninguém, ela copia de novo a equipe do mapa.
+    for (const key of own) { click(act('twOut', key)); await wait(400); }
+    note('Torre: agora com a mesma equipe do mapa.');
   }
   function towerChoice(j) {
     // O botão fica em uma barra fora de .tw-main.
@@ -1072,6 +1032,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     await until(() => $(tower ? '#panel .tw-main' : '#panel .dgrid'), 4500);
     await wait(800);
     if (active() || modal()) return MIN;
+    if (tower) await towerTeam();
     const choice = tower ? towerChoice(j) : dungeonChoice(j);
     if (!choice) {
       if (tower && $('#panel [data-act="twAuto"]:checked') && !j.autoTowerTip) {
@@ -1173,7 +1134,409 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     note(button === login ? 'Prêmio de login coletado.' : 'Fechei um aviso do jogo que ficou aberto.');
   }
 
-  return { builds, reserve, pets, gifts, farm, adventure, observe, watchFight, dismiss };
+  return { builds, pets, gifts, adventure, observe, watchFight, dismiss };
+}
+// O que faz a conta crescer: quem luta, com que itens e pets, em qual fase e com que bônus.
+// Só interage pela interface. As constantes foram medidas com as fórmulas e o simulador de
+// fases do próprio jogo (docs/10, "Crescer mais rápido").
+function createGrowth({ $, all, text, ready, click, wait, until, go, modal, report, note, defer, progress, log, account, amount, confirmOne }) {
+  const MIN = 60000, HOUR = 60 * MIN;
+  const valueOf = (selector, root) => text($(selector, root));
+  const power = () => amount(valueOf('#partyBar #pbPow'));
+  const sum = list => list.reduce((a, b) => a + b, 0);
+
+  // Raridade maior multiplica o herói, mas também encarece cada nível. Com a mesma EXP, do Raro ao
+  // Mítico dá quase empate, e quem decide é o potencial. CEILING é o maior atributo base da raridade.
+  const RARITY = ['Comum', 'Incomum', 'Raro', 'Épico', 'Lendário', 'Mítico', 'Supremo', 'Celestial', 'Divino'];
+  const CEILING = [60, 70, 80, 90, 100, 100, 100, 120, 150];
+  const EDGE = [1.1, 1.05, 1.03, 1, 0.95, 0.9, 1.2, 1.5, 1.7];
+  const future = h => EDGE[h.rank] * (CEILING[h.rank] * h.potential / 100 + 30);
+  // Vantagem mínima para entrar: 15% vindo do nível 1, porque leva dias para alcançar o titular, e menos
+  // quanto mais perto do Poder dele. Em 633 trocas sorteadas, exigir menos ou mais rendeu menos.
+  // Trocar a função mexe na equipe toda e pede mais 25%.
+  const needed = (hero, out) => (hero.role === out.role ? 1 : 1.25) *
+    (hero.power > out.power * 1.05 ? 1 : 1.03 + 0.12 * Math.max(0, 1 - hero.power / out.power));
+  // Troca aos poucos: a equipe fica com ao menos 60% do Poder e carrega os novatos em fases altas.
+  const CARRY = 0.6;
+  const BASIC = ['Tanque', 'DPS', 'Curandeiro'];
+  const covered = (party, role) => party.some(m => m.role === role);
+  const rankOf = el => Number(el.className.match(/\br(\d)\b/)?.[1]);
+  const label = h => h.name + ' ' + RARITY[h.rank] + ' (potencial ' + h.potential + ')';
+  const slots = () => all('#partyBar .pcard');
+  const ids = list => list.map(h => h.id).sort().join();
+  const card = key => $('#panel .ag-grid .agc[data-act="agSel"][data-id="' + key + '"]');
+
+  function lineup() {
+    return slots().map((el, slot) => {
+      const [name, , role] = el.title.split(' · ');
+      const find = pattern => el.title.match(pattern)?.[1] || '';
+      return { slot, id: el.dataset.id, rank: rankOf(el), name, role, potential: Number(find(/Potencial (\d+)/)),
+        power: amount(find(/Poder (\d[\d,]*[KMBT]?)/)) };
+    }).filter(h => h.id);
+  }
+  function bench() {
+    return all('#panel .ag-grid .agc[data-act="agSel"]').filter(el => !/expedi/i.test($('.hu-tags', el)?.title))
+      .map(el => ({ id: el.dataset.id, rank: rankOf(el), name: valueOf('.nm', el), role: $('.lvr', el)?.title,
+        potential: Number(valueOf('.agc-pot', el)), power: amount(valueOf('.agc-pw', el)) }));
+  }
+
+  // A equipe não repete personagem e mantém ao menos um de cada função básica.
+  function nextMove(j, party, reserve) {
+    const strongest = m => Math.max(m.power, ...reserve.filter(h => h.role === m.role && h.power > 0).map(h => h.power));
+    const full = sum(party.map(strongest)), now = sum(party.map(m => m.power));
+    const lacking = h => BASIC.includes(h.role) && !covered(party, h.role);
+    const fresh = reserve.filter(h => !party.some(m => m.name === h.name))
+      .sort((a, b) => lacking(b) - lacking(a) || b.rank - a.rank || future(b) - future(a));
+    if (party.length < 5 && fresh.length) return { hero: fresh[0] };
+    let best = null;
+    for (const out of party.filter(m => !j.chosen.has(m.id))) {
+      const others = party.filter(m => m !== out);
+      for (const hero of reserve) {
+        if (others.some(m => m.name === hero.name) || (BASIC.includes(out.role) && !covered([...others, hero], out.role))) continue;
+        // Raridade menor nunca entra no lugar de uma maior.
+        const gain = future(hero) / future(out);
+        const better = hero.rank >= out.rank && gain >= needed(hero, out) && now - out.power + hero.power >= full * CARRY;
+        if (!lacking(hero) && !better) continue;
+        // Primeiro a função que falta, depois as trocas dentro da mesma função.
+        const order = gain + (lacking(hero) ? 200 : hero.role === out.role ? 100 : 0);
+        if (!(best?.order >= order)) best = { hero, out, order };
+      }
+    }
+    return best;
+  }
+
+  // Vaga livre e cópia do mesmo personagem entram direto. Nos outros casos o jogo pergunta quem sai.
+  async function enlist(hero, out) {
+    const inside = () => $('#panel .ag-team [data-id="' + hero.id + '"]');
+    const place = () => $('[data-act="partySwap"][data-id="' + hero.id + '"][data-slot="' + out?.slot + '"]', modal() || null);
+    click(card(hero.id));
+    click(await until(() => $('#panel .ag-detail [data-act="agEquip"][data-id="' + hero.id + '"]'), 3000));
+    await until(() => inside() || place(), 3000);
+    if (!inside()) click(place());
+    const entered = await until(inside, 3000);
+    await wait(350);
+    // "Passar os itens?": sim. Se o antigo ainda estiver na Torre, "Equipar melhores" não os alcança.
+    const give = $('[data-act="eqPass"]', modal() || null);
+    if (ready(give)) { click(give); await wait(500); }
+    const sheet = $('.mclose[data-act="closeModal"]', modal() || null);
+    if (ready(sheet)) { click(sheet); await wait(350); }
+    if (!entered) defer('A troca de ' + hero.name + ' não apareceu na tela. Confiro de novo em 10 min.', 10 * MIN, true);
+  }
+
+  // "Montar melhor equipe" refaz tudo pelo Poder de agora e tira quem ainda está subindo de nível,
+  // inclusive quem o jogador escolheu. Por isso cada troca é feita e explicada uma a uma.
+  async function team(j) {
+    await go('jogar');
+    if (slots().length !== 5) return 10 * MIN;
+    let party = lineup();
+    await go('agentes');
+    if (!await until(() => $('#panel .ag-team'), 5000)) return 10 * MIN;
+    await wait(300);
+    let reserve = bench(), moves = 0, move;
+    j.teamAt = Date.now();
+    while (moves < 5 && (move = nextMove(j, party, reserve))) {
+      const { hero, out } = move;
+      const line = label(hero) + (out ? ' no lugar de ' + label(out) : ' na vaga livre') + '.';
+      report('Equipe', line);
+      await enlist(hero, out);
+      const slot = out ? out.slot : [0, 1, 2, 3, 4].find(i => !party.some(m => m.slot === i));
+      party = [...party.filter(m => m !== out), { ...hero, slot }];
+      reserve = [...reserve.filter(h => h !== hero), ...(out ? [out] : [])];
+      j.lineup = ids(party);
+      moves++;
+      progress();
+      changed(j);
+      note('Entrou ' + line + (hero.power < out?.power ? ' O Poder cai até ele subir de nível.' : ''));
+    }
+    if (!moves) explain(j, party, reserve);
+    if (j.options.tower && j.options.gear) await release(j);
+    if (moves) await passPets(j);
+    return HOUR;
+  }
+  // Herói novo entra com habilidades padrão. Itens e pets são redistribuídos entre os cinco, antes
+  // das outras atividades.
+  function changed(j) {
+    j.rewards.add('item');
+    j.petsAt = null;
+    j.due.builds = j.due.pets = 0;
+  }
+  // Troca feita pelo jogador: a escolha dele fica até o fim da sessão, e o resto se ajusta a ela.
+  function watch(j) {
+    const party = slots().map(el => el.dataset.id).filter(Boolean), now = party.sort().join();
+    if (!now || now === j.lineup) return;
+    if (j.lineup) {
+      const before = j.lineup.split(',');
+      for (const key of party) if (!before.includes(key)) j.chosen.add(key);
+      changed(j);
+      j.due.team = Math.min(j.due.team, Date.now() + 5000);
+    }
+    j.lineup = now;
+  }
+  // Diz por que um herói mais raro ficou na reserva, uma vez por sessão.
+  function explain(j, party, reserve) {
+    const kept = party.flatMap(out => reserve.filter(h => h.role === out.role && h.rank > out.rank &&
+      !party.some(m => m !== out && m.name === h.name)).map(hero => ({ hero, out, gain: future(hero) / future(out) })))
+      .filter(k => k.gain < needed(k.hero, k.out)).sort((a, b) => b.hero.rank - a.hero.rank || b.gain - a.gain)[0];
+    if (!kept || j.kept === kept.hero.id) return;
+    j.kept = kept.hero.id;
+    note('Mantive ' + label(kept.out) + '. ' + label(kept.hero) + ', da reserva, ' +
+      (kept.gain < 1 ? 'renderia menos.' : 'não rende o bastante para recomeçar do nível baixo.'));
+  }
+
+  // "Equipar melhores" não tira nada de quem está em outra equipe, e a da Torre nasce como cópia da
+  // do mapa: o herói que saiu continua nela com itens e pet. A Torre tem build própria e aceita
+  // qualquer item, então eles só fazem falta no mapa. Item fixado é escolha do jogador.
+  async function release(j) {
+    j.towerOnly = all('#panel .ag-grid .agc[data-act="agSel"]').filter(el => $('.hu-tags', el)?.title === 'Torre do Infinito')
+      .map(el => ({ id: el.dataset.id, name: valueOf('.nm', el), rank: rankOf(el) }));
+    const freed = [];
+    for (const h of j.towerOnly) {
+      const strip = () => $('#panel .ag-detail [data-act="unequipAll"][data-id="' + h.id + '"]');
+      click(card(h.id));
+      await until(strip, 3000);
+      if (!ready(strip()) || $('#panel .ag-detail .pin-t.on')) continue;
+      click(strip());
+      await wait(420);
+      if (strip()?.dataset.armed !== '1') continue;
+      click(strip());
+      if (await until(() => strip()?.disabled, 3000)) freed.push(h.name + ' ' + RARITY[h.rank]);
+    }
+    if (!freed.length) return;
+    progress();
+    changed(j);
+    note('Itens de ' + freed.join(' e ') + ', que só a Torre usava, liberados para a equipe do mapa.');
+  }
+
+  // O pet fica com quem saiu da equipe. O jogo oferece "Passar" por 5 minutos e depois desiste.
+  const petOffer = () => $('#partyBar [data-act="ptPass"]');
+  async function passPets(j) {
+    await go('jogar');
+    await wait(300);
+    let passed = 0;
+    for (; passed < 5 && ready(petOffer()); passed++) {
+      report('Pets', 'Passando o pet para o herói que entrou.');
+      click(petOffer());
+      await wait(450);
+    }
+    // Oferta que não sai da tela espera um pouco antes de outra tentativa.
+    if (petOffer()) j.passAt = Date.now() + 30000;
+    if (!passed) return;
+    progress();
+    changed(j);
+    note(passed === 1 ? 'Pet passado para o herói que entrou na equipe.' : passed + ' pets passados para os heróis que entraram na equipe.');
+  }
+  // Um herói recém-chegado tão raro quanto o menos raro da equipe merece uma conferida.
+  function arrived(j, reward) {
+    if (reward && rankOf(reward) < Math.min(...slots().map(rankOf))) return;
+    j.due.team = Math.min(j.due.team, Math.max(Date.now(), (j.teamAt || 0) + 5 * MIN));
+  }
+
+  // Bater na fronteira rende metade da EXP. O melhor é repetir o chefe mais avançado que pede até 80% do
+  // Poder: 40 vezes a EXP de um monstro, baús raros, fragmentos e Ovos Raros. Pedindo mais que isso, uma
+  // equipe com novatos perde, e sem "Avançar sozinho" o jogo repete a mesma derrota sem parar.
+  const FIT = 0.8, STRETCH = 1.2;
+  // As equipes costumam vencer a fronteira com uns 60% do Poder pedido. Abaixo de 50%, nem vale tentar.
+  const REACH = 0.6, HOPELESS = 0.5;
+  const STUCK = 8 * MIN, GROWTH = 1.05, RETRY = 3 * HOUR, TRIAL = 4 * MIN;
+  let wall = null;
+  const loaded = chrome.storage.local.get('farm').then(saved => { wall = saved.farm || null; });
+  function setWall(value) {
+    wall = value;
+    chrome.storage.local.set({ farm: value });
+  }
+  const autoBox = () => $('#panel input[data-chg="auto"]');
+  const repeating = () => !!wall && autoBox()?.checked === false;
+  const worldName = world => 'Mundo ' + (world % 20 + 1);
+  async function setAuto(on) {
+    const box = autoBox();
+    if (box.checked === on) return;
+    click(box.closest('label') || box);
+    await wait(400);
+    if (autoBox()?.checked !== on) defer('Não consegui mudar "Avançar sozinho".', 10 * MIN);
+  }
+  // Mundos contados desde o início: 20 por dificuldade.
+  async function bossOf(world) {
+    const tier = $('#panel .m2-dt[data-v="' + Math.floor(world / 20) + '"]');
+    if (tier && !tier.matches('.on')) { click(tier); await wait(450); }
+    const isle = $('#panel [data-act="mapWorld"][data-v="' + world % 20 + '"]');
+    if (!ready(isle)) return null;
+    if (!isle.matches('.on')) { click(isle); await wait(450); }
+    return $('#panel .m2-node.boss.done[data-s="' + (world * 10 + 9) + '"]');
+  }
+  async function bestBoss(front, strength) {
+    const tier = Number(all('#panel .m2-dt:not(.locked)').pop()?.dataset.v || 0);
+    const top = tier * 20 + Number(front.match(/^M(\d+)/)[1]) - 1;
+    // Chefe que já derrotou esta equipe só volta a ser opção com 10% mais Poder.
+    const limit = wall?.limit && strength < wall.limit.power * 1.1 ? wall.limit.world : top;
+    let harder = null;
+    for (let world = Math.min(top, limit) - 1; world >= Math.max(0, top - 9); world--) {
+      const boss = await bossOf(world);
+      const need = ready(boss) ? amount(valueOf('small', boss)) : NaN;
+      // Chefe fácil demais não dá baú. Um pouco acima do ideal compensa, e as derrotas são conferidas.
+      if (need <= strength * FIT) return $('.m2-bc:not(.off)', boss) || harder === null ? world : harder;
+      if (need <= strength * STRETCH) harder = world;
+    }
+    return harder;
+  }
+  // O próprio jogo conta vitórias e derrotas de cada fase: Relatório > Rendimento por fase.
+  async function tally() {
+    const open = $('[data-act="repOpen"]');
+    if (!ready(open)) return null;
+    click(open);
+    const view = await until(() => $('[data-act="repView"][data-v="1"]', modal() || null), 4000);
+    if (view && !view.matches('.on')) { click(view); await wait(400); }
+    const line = valueOf('.rd-r.on .rd-h small', modal() || null);
+    const count = word => Number(line.match(new RegExp('(\\d+) ' + word))?.[1] || 0);
+    const close = $('.mclose[data-act="closeModal"]', modal() || null);
+    if (ready(close)) { click(close); await wait(300); }
+    return view && { wins: count('vitória'), losses: count('derrota') };
+  }
+  async function settle(j, front, strength, need) {
+    const world = await bestBoss(front, strength);
+    if (world === null) {
+      await setAuto(true);
+      j.front = { text: front, since: Date.now() };
+      note('Campanha travada em ' + front + ', sem um chefe ao alcance para repetir. Sigo tentando avançar.');
+      return HOUR;
+    }
+    const known = wall?.front === front ? wall : null, again = repeating() && known;
+    const next = { front, need, limit: wall?.limit, at: strength, world, since: again ? known.since : Date.now(),
+      power: again ? known.power : Math.max(strength, known?.power || 0) };
+    if (again && known.world === world) { setWall(next); return 5 * MIN; }
+    const before = valueOf('.xpm b');
+    await setAuto(false);
+    const target = await bossOf(world);
+    if (!ready(target)) { await setAuto(true); return 10 * MIN; }
+    click(target);
+    setWall(next);
+    j.due.boosts = Date.now();
+    note('Campanha travada em ' + front + '. Repetindo o chefe do ' + worldName(world) + ', que dá mais EXP, baús e fragmentos.');
+    await wait(900);
+    j.trial = { world, before, since: Date.now(), ...await tally() };
+    return TRIAL;
+  }
+  async function farm(j) {
+    await loaded;
+    await go('jogar');
+    const front = valueOf('#panel [data-act="goFront"] b');
+    const strength = power();
+    if (!autoBox() || !/^M\d+-F\d+/.test(front) || !(strength > 0)) return 10 * MIN;
+    const auto = autoBox().checked, first = !j.front;
+    // Avanço desligado pelo jogador: a fase é escolha dele.
+    if (!auto && !wall) return 10 * MIN;
+    const known = wall?.front === front ? wall : null;
+    const need = amount(valueOf('#panel .m2-node.front small')) || known?.need || 0;
+    const chance = strength >= need * HOPELESS;
+    const ripe = !known || strength >= Math.max(known.power * GROWTH, need * REACH) || (chance && Date.now() - known.since >= RETRY);
+    if (auto) {
+      if (j.front?.text !== front) j.front = { text: front, since: Date.now() };
+      // Fronteira fora de alcance, ou que venceu esta equipe há pouco, não precisa de outra espera.
+      if (chance && Date.now() - j.front.since < STUCK && !(first && !ripe)) return 2 * MIN;
+      return settle(j, front, strength, need);
+    }
+    if (ripe) {
+      await setAuto(true);
+      const advance = $('#panel [data-act="goFront"]');
+      if (ready(advance)) click(advance);
+      setWall({ front, need, limit: wall.limit, power: known?.power || 0, since: Date.now() });
+      j.front = { text: front, since: Date.now() };
+      note('Campanha: de volta à fronteira ' + front + ' para tentar avançar.');
+      return 5 * MIN;
+    }
+    j.front ||= { text: front, since: Date.now() };
+    // O melhor chefe muda junto com o Poder da equipe.
+    if (!(Math.abs(strength / wall.at - 1) < 0.08) || $('#panel .m2-node.boss.here .m2-bc.off')) return settle(j, front, strength, need);
+    if (j.trial?.world !== wall.world || j.trial.wins === undefined) {
+      j.trial = { world: wall.world, since: Date.now(), ...await tally() };
+      return TRIAL;
+    }
+    if (Date.now() - j.trial.since < TRIAL) return TRIAL;
+    const result = await tally();
+    if (!result) return 30 * MIN;
+    const wins = result.wins - j.trial.wins, losses = result.losses - j.trial.losses, rate = valueOf('.xpm b');
+    log.add('boss', { world: wall.world + 1, wins, losses, exp: rate, power: valueOf('#partyBar #pbPow') });
+    if (losses > 1 && losses > wins * 0.1) {
+      note('O chefe do ' + worldName(wall.world) + ' venceu ' + losses + ' de ' + (wins + losses) + ' lutas. Desço para um mais fácil.');
+      setWall({ ...wall, limit: { world: wall.world, power: strength } });
+      return settle(j, front, strength, need);
+    }
+    if (wins + losses < 2) return TRIAL;
+    if (j.trial.before !== undefined) {
+      note('Chefe do ' + worldName(wall.world) + ': ' + wins + (wins === 1 ? ' vitória, ' : ' vitórias, ') + (losses || 'nenhuma') + (losses > 1 ? ' derrotas.' : ' derrota.') +
+        (amount(rate) > 0 ? ' Rende ' + rate + ' de EXP por minuto' + (amount(j.trial.before) > 0 ? ', contra ' + j.trial.before + ' antes.' : '.') : ''));
+    }
+    j.trial = { world: wall.world, ...result, since: Date.now() + 25 * MIN };
+    return 5 * MIN;
+  }
+
+  // Boost guardado não rende. Liga uma hora por vez, para não gastar com o jogo fechado.
+  const BOOSTS = { xp: 'EXP', gold: 'ouro', frag: 'fragmentos' };
+  const minutes = line => sum([[/(\d+)h/, 60], [/(\d+)m/, 1], [/(\d+)s/, 1 / 60]].map(([unit, factor]) => (Number(line.match(unit)?.[1]) || 0) * factor));
+  async function boosts(j) {
+    await loaded;
+    await go('jogar');
+    const open = $('#pbBuffs [data-act="buffOpen"]');
+    if (!ready(open) || !$('.bag', open)) return 30 * MIN;
+    // Só os chefes repetidos dão fragmentos em quantidade.
+    const wanted = Object.keys(BOOSTS).filter(key => key !== 'frag' || repeating());
+    click(open);
+    if (!await until(() => $('#modal:not(.hidden) .bm'), 4000)) defer('A janela de bônus não abriu.', 10 * MIN);
+    await wait(300);
+    const left = key => minutes(all('#modal:not(.hidden) [data-bend^="' + key + '"]').map(text).join(' '));
+    const used = [];
+    let next = 60;
+    for (const key of wanted) {
+      // O "3" é a versão mais forte do mesmo boost.
+      const button = [key + '3', key].map(k => $('#modal:not(.hidden) [data-act="bagUse"][data-k="' + k + '"]')).find(ready);
+      if (button && !left(key)) {
+        report('Boosts', 'Ligando 1 hora de ' + BOOSTS[key] + '.');
+        click(button);
+        if (await until(() => left(key) > 0, 12000)) { used.push(BOOSTS[key]); progress(); }
+        else next = Math.min(next, 10);
+        await wait(400);
+      }
+      if (left(key)) next = Math.min(next, left(key));
+    }
+    const close = all('#modal:not(.hidden) [data-act="closeModal"]').pop();
+    if (ready(close)) { click(close); await wait(300); }
+    if (used.length) note('Boost de ' + used.join(', ') + ' ligado por 1 hora.');
+    return next * MIN + 5000;
+  }
+
+  // O VIP dá +25% de EXP o tempo todo, mais incubadoras e soneca melhor. É o que mais rende por
+  // diamante (docs/05, 8.1). Só compra sem VIP ativo, pelo preço esperado, e nunca duas vezes no prazo
+  // do último, mesmo que a Loja deixe de mostrar que ele está valendo.
+  const PLANS = { starter: { price: 10, days: 7, name: 'Pacote Iniciante, com VIP de 7 dias' }, vip90: { price: 25, days: 90, name: 'VIP de 90 dias' },
+    vip: { price: 10, days: 30, name: 'VIP de 30 dias' } };
+  const DAY = 24 * 60 * 60000;
+  async function vip(j) {
+    const { bought } = await chrome.storage.local.get('bought');
+    if (bought?.account === account() && Date.now() < bought.until) return 6 * HOUR;
+    await go('loja');
+    const every = await until(() => $('#panel [data-act="shTab"][data-k="all"]'), 4000);
+    if (ready(every) && !every.matches('.on')) { click(every); await wait(500); }
+    const card = await until(() => $('#panel .vipc'), 6000);
+    if (!card) return HOUR;
+    if (card.matches('.on')) return 6 * HOUR;
+    const button = k => $('#panel [data-act="shopBuy"][data-k="' + k + '"]');
+    const priced = k => ready(button(k)) && valueOf('.mk-cur.dia', button(k)) === String(PLANS[k].price);
+    const key = Object.keys(PLANS).find(priced);
+    if (!key) return 6 * HOUR;
+    const { price, days, name } = PLANS[key];
+    report('Loja', 'Comprando ' + name + ' por ' + price + ' diamantes.');
+    const block = ms => chrome.storage.local.set({ bought: { account: account(), until: Date.now() + ms } });
+    // Trava antes do clique que compra. Sem confirmação na tela, só tenta de novo no dia seguinte.
+    await block(DAY);
+    await confirmOne(button(key), () => !modal() && (button(key).dataset.armed === '1' || priced(key)));
+    if (!await until(() => $('#panel .vipc.on'), 20000)) defer('Compra do VIP sem confirmação na tela. Confira a Loja.', 6 * HOUR, true);
+    await block((days - 1) * DAY);
+    progress();
+    log.add('buy', { key, price });
+    note(name + ' comprado por ' + price + ' diamantes.');
+    return 6 * HOUR;
+  }
+
+  return { team, watch, arrived, petOffer, passPets, farm, boosts, vip };
 }
 (() => {
   'use strict';
@@ -1207,13 +1570,16 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
   chrome.runtime.onUpdateAvailable?.addListener(({ version, url }) => ui.update(version, url));
   // Atividades com horário próprio. Rodam entre lotes, a mais atrasada primeiro.
   const TASKS = {
+    team: { tab: 'agentes', first: 500, run: j => growth.team(j) },
     builds: { tab: 'jogar', first: 1000, run: j => activities.builds(j) },
+    boosts: { tab: 'jogar', first: 8000, run: j => growth.boosts(j) },
     pets: { tab: 'pets', first: 15000, run: j => activities.pets(j) },
+    farm: { tab: 'jogar', first: 18000, run: j => growth.farm(j) },
     dungeon: { tab: 'masmorras', first: 20000, run: j => activities.adventure(j, 'dungeon') },
     gifts: { tab: 'loja', first: 30000, run: j => activities.gifts(j) },
     tower: { tab: 'torre', first: 35000, run: j => activities.adventure(j, 'tower') },
-    refine: { tab: 'forja', first: 60000, run: j => routines.refine(j) },
-    farm: { tab: 'jogar', first: 90000, run: j => activities.farm(j) }
+    vip: { tab: 'loja', first: 45000, run: j => growth.vip(j) },
+    refine: { tab: 'forja', first: 60000, run: j => routines.refine(j) }
   };
   const tray = key => $('#hudTray button' + (key === 'ovo' ? '[data-act="etrOpen"][data-n="1"]' :
     key === 'dungeon' ? '[data-act="trayOpenD"]' : '[data-act="trayOpen"][data-k="' + key + '"]'));
@@ -1233,7 +1599,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     const { opened, unverified, wins, fusions, sales, refines, totals } = job;
     const time = Object.fromEntries(Object.entries(job.time).map(([k, ms]) => [k, Math.round(ms)]));
     log.add(kind, { ...extra, power: text($('#partyBar #pbPow')), gold: text($('#wallet .cur.gold')), frag: text($('#wallet .cur.frag')),
-      front: text($('#panel [data-act="goFront"] b')) || undefined, stock: Object.fromEntries(Object.keys(names).map(k => [k, stock(k)])),
+      exp: text($('.xpm b')) || undefined, front: text($('#panel [data-act="goFront"] b')) || undefined, stock: Object.fromEntries(Object.keys(names).map(k => [k, stock(k)])),
       opened, unverified, wins, fusions, sales, refines, totals: { ...totals }, time });
     job.snapAt = Date.now();
   }
@@ -1293,11 +1659,35 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     ui.paused(false);
     report('Retomando', 'Conferindo a tela do jogo…');
   }
+  // O jogo recarrega a página sozinho quando sai uma versão nova, e isso não é um Parar. A sessão
+  // que rodava há menos de 10 minutos, na mesma conta, volta assim que a equipe aparecer.
+  const CLOSED = 'Página fechada.';
+  const account = () => text($('#acctChip')).replace(/\d+/g, '').trim();
+  function remember(j) {
+    j.savedAt = Date.now();
+    chrome.storage.local.set({ session: { at: j.savedAt, account: account(), keys: j.keys,
+      remaining: j.keys.map(key => Number.isFinite(j.remaining[key]) ? j.remaining[key] : null) } });
+  }
+  async function restore() {
+    const { session } = await chrome.storage.local.get('session');
+    if (!session || Date.now() - session.at > 600000) return;
+    for (let i = 0; i < 600 && !job; i++) {
+      await delay(1000);
+      if (!$('#partyBar .pcard[data-id]') || !hasTab('jogar')) continue;
+      // Tempo para o jogo abrir os avisos de entrada.
+      await delay(5000);
+      if (job || account() !== session.account) return;
+      await ui.restore(session.keys, Object.fromEntries(session.keys.map((key, n) => [key, session.remaining[n] ?? Infinity])));
+      return note('A página recarregou. Sessão retomada sozinha.');
+    }
+  }
   function stop(reason = 'Parado.') {
     const j = job;
     if (!j) return;
     snapshot('stop', { reason });
     log.flush();
+    if (reason === CLOSED) remember(j);
+    else chrome.storage.local.remove('session');
     job = null;
     let message = reason + ' Aberturas confirmadas: ' + j.opened + '.';
     if (j.unverified) message += ' Sem confirmação: ' + j.unverified + '.';
@@ -1345,9 +1735,10 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     if (!await until(() => current() === tab, 3500)) retry('Não foi possível mudar de aba no jogo.');
   }
   const kit = { $, all, text, ready, click, wait, until, go, modal, active, report, note, hold, defer, progress,
-    visible, log };
+    visible, log, account };
   const routines = createRoutines(kit);
   const activities = createActivities({ ...kit, amount: routines.amount });
+  const growth = createGrowth({ ...kit, amount: routines.amount, confirmOne: routines.confirmOne });
   const hasTab = tab => ready($('#tabs .nv[data-tab="' + tab + '"]'));
 
   async function closeResult() {
@@ -1511,7 +1902,8 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
   function countByStock(j) {
     const p = j.pending;
     debit(j, Math.max(1, Math.min(p.size, p.before - stock(p.key))));
-    j.rewards.add('hero').add('item');
+    j.rewards.add('item');
+    growth.arrived(j);
   }
 
   function petNotice() {
@@ -1613,7 +2005,8 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       return p.key === 'dungeon' ? !/^Baú (Branco|Azul|Dourado|Vermelho)$/.test(title) : title !== nameOf(p.key);
     })) hold('Resultado inesperado. Confira os baús antes de continuar.');
     for (const reward of all('#cxgGrid .cxi[data-act]:not(.sold):not(:disabled)', box)) {
-      if (['hero', 'item'].includes(reward.dataset.act)) j.rewards.add(reward.dataset.act);
+      if (reward.dataset.act === 'hero') growth.arrived(j, reward);
+      else if (reward.dataset.act === 'item') j.rewards.add('item');
     }
     debit(j, cells.length);
     j.lastResult = box;
@@ -1626,43 +2019,20 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
   }
 
   async function optimize(j) {
-    const hero = j.rewards.has('hero');
-    const item = j.rewards.has('item');
-    const team = hero && j.options.team;
-    const gear = (team || item) && j.options.gear;
-    if (!team && !gear) {
-      j.rewards.clear();
-      j.sinceUpdate = 0;
-      return;
-    }
-    await closeResult();
-    await go('jogar');
-    const power = () => text($('#partyBar #pbPow'));
-    const initial = power();
-    const lineup = () => all('#partyBar .pcard[data-act="hero"]').map(el => el.dataset.id).join();
-    if (team) {
-      const before = lineup();
-      report('Equipe', 'Herói recebido · conferindo a formação.');
-      click($('#partyBar .pb-acts button[data-act="bestTeam"]'));
-      j.rewards.delete('hero');
-      if (gear) j.rewards.add('item');
-      await wait(850);
-      if ($('.rp2-list', modal())) await activities.reserve();
-      if (modal()) waitForScreen();
-      // Herói novo entra com as habilidades padrão, que rendem menos no mapa.
-      if (before !== lineup() && j.options.builds) await activities.builds(j);
-    }
-    if (gear) {
+    if (j.options.gear) {
+      await closeResult();
+      await go('jogar');
+      const power = () => text($('#partyBar #pbPow'));
+      const initial = power();
       report('Equipamentos', 'Aplicando os melhores itens por função.');
       click($('#partyBar .pb-acts button[data-act="bestItems"]'));
-      j.rewards.delete('item');
+      j.rewards.clear();
       await wait(900);
       if (modal()) waitForScreen();
+      if (initial && power() && power() !== initial) note('Poder da equipe: ' + initial + ' → ' + power());
     }
     j.rewards.clear();
     j.sinceUpdate = 0;
-    if (initial && power() && power() !== initial) note('Poder da equipe: ' + initial + ' → ' + power());
-    if ($('#partyBar [data-act="ptPass"]')) note('Há um pet para transferir. Confira a equipe.');
   }
 
   function nextCycle(j) {
@@ -1696,7 +2066,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       j.full = null;
       for (const key of j.keys) if (key !== 'ovo' && (kind === 'item' || key !== 'dungeon')) j.cool[key] = until;
     });
-    if (j.rewards.has('hero')) j.sinceUpdate = 30;
+    if (j.rewards.delete('hero')) growth.arrived(j);
   }
 
   // O jogo aceita abrir baús e ovos enquanto a luta roda. Equipe, Forja e outras
@@ -1738,6 +2108,12 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     // Reavaliar prioridades entre lotes permite atender um ovo ou baú raro
     // recém-chegado sem esperar o fim de centenas de brancos.
     if (j.options.continuous) nextCycle(j);
+    growth.watch(j);
+    if (j.options.pets && growth.petOffer() && !(j.passAt > Date.now())) {
+      j.phase = 'equipe';
+      await closeResult();
+      return growth.passPets(j);
+    }
     const nextKey = firstInQueue(j);
     const boundary = !nextKey || nextKey !== j.lastKey;
     const due = dueTasks(j);
@@ -1785,7 +2161,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     const home = playing() ? 'jogar' : 'baus';
     const j = job = { home, options, keys, remaining, epoch: 0, opened: 0, unverified: 0, totals: {},
       rewards: new Set(), sinceUpdate: 0, full: null, wins: 0, fusions: 0, sales: 0, refines: 0,
-      strikes: 0, retries: 0, refusals: 0, cool: {}, built: new Set(), lost: new Map(), budget: routines.budget(),
+      strikes: 0, retries: 0, refusals: 0, cool: {}, built: new Set(), chosen: new Set(), lost: new Map(), budget: routines.budget(),
       startedAt: Date.now(), phase: 'ocioso', time: {} };
     nextCycle(j);
     const idle = !keys.some(key => j.batch[key]);
@@ -1804,10 +2180,17 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       const bucket = j.paused ? 'janela aberta' : j.phase;
       j.time[bucket] = (j.time[bucket] || 0) + Date.now() - mark;
       mark = Date.now();
+      // Pediu revisão e ninguém veio: depois de 10 minutos, relê a tela e segue.
+      if (j.paused && !j.autoResume && Date.now() - Math.max(j.pausedAt, lastTouch) > 600000) {
+        j.strikes = j.retries = j.refusals = 0;
+        j.autoResume = true;
+        ui.paused(false);
+      }
       if (j.paused && j.autoResume) {
         if ((!modal() || (j.pending && result())) && !$('.fu-stage') && (!active() || j.fight)) resume();
         else activities.dismiss(j, lastTouch);
       }
+      if (Date.now() - (j.savedAt || 0) > 20000) remember(j);
       if (j.paused || Date.now() < j.resumeAt) continue;
       try {
         await step(j);
@@ -1834,6 +2217,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     job.resumeAt = Date.now() + 850;
   }, true);
   document.addEventListener('visibilitychange', () => { if (job) log.add('guia', { visivel: visible() }); });
-  window.addEventListener('pagehide', () => stop('Página fechada.'));
+  window.addEventListener('pagehide', () => stop(CLOSED));
+  restore();
 })();
 })();

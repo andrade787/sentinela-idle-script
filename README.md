@@ -17,7 +17,8 @@ Se você já usava a Sentinela como extensão, desative a antiga em `chrome://ex
 
 1. Em **Jogar** ou **Baús**, abra o painel, marque o que deseja abrir e revise as opções.
 2. Clique em **Iniciar** e deixe a guia do jogo visível.
-3. Só **Parar** encerra. Recarregar a página também encerra a sessão.
+3. Só **Parar** encerra. Se a página recarregar, a sessão volta sozinha.
+4. Nada gasta diamantes, a menos que você marque **Manter o VIP com diamantes**, que começa desligado. A Sentinela usa ouro e fragmentos no refino e liga os boosts guardados. As opções ficam em **Gastos** e **Campanha**.
 
 ## Atualizar
 
