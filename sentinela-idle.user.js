@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.8.4
+// @version     2.8.5
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -1616,6 +1616,9 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
   const gold = () => amount(valueOf('#wallet .cur.gold')) || 0;
   const frags = () => amount(valueOf('#wallet .cur.frag')) || 0;
   const budget = () => ({ today: new Date().toDateString(), keep: gold() * 0.4 });
+  // Com as compras ligadas, todo o ouro trabalha e fica só um troco. Sem elas, 40% do que havia no começo do dia.
+  const SPARE = 100000;
+  const reserve = j => j.options.shop ? Math.min(SPARE, j.budget.keep) : j.budget.keep;
 
   // Pontos médios do item. Para cada nível, o que falta até o +3, que nunca falha, ou depois dele até o
   // +6: fragmentos, ouro e ganho em % dos pontos, na média, com as falhas e a linha extra (docs/02, 4.3).
@@ -1632,7 +1635,7 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
   async function refine(j) {
     const again = 600000;
     if (j.budget.today !== new Date().toDateString()) j.budget = budget();
-    if (gold() - 6000 < j.budget.keep || frags() < 10) return 1800000;
+    if (gold() - 6000 < reserve(j) || frags() < 10) return 1800000;
     const party = all('#partyBar .pcard[data-act="hero"]').filter(el => safeId(id(el)))
       .map(el => ({ key: id(el), strength: amount(el.title.match(/Poder (\d[\d,]*[KMBT]?)/)?.[1] || '') || 1 }));
     if (!party.length) return again;
@@ -1672,7 +1675,7 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
       const cost = all('.fg-cost > span > b', pane).map(el => Math.ceil(amount(text(el), true)));
       if (!ready(button) || text(button) !== 'Refinar para +' + (piece.level + 1) ||
           !(parseInt(valueOf('.fg-p b', pane), 10) >= (piece.level < 3 ? 100 : 50)) ||
-          !(cost[0] > 0 && cost[0] <= frags() && cost[1] > 0 && gold() - cost[1] >= j.budget.keep)) continue;
+          !(cost[0] > 0 && cost[0] <= frags() && cost[1] > 0 && gold() - cost[1] >= reserve(j))) continue;
       const name = valueOf('h3', pane);
       report('Refino · ' + valueOf('.fg-p b', pane), name + ' → +' + (piece.level + 1));
       click(button);
@@ -1692,7 +1695,7 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
     return 1800000;
   }
 
-  return { makeSpace, fuse, room, tidy, refine, budget, amount, confirmOne, closeEgg, capacity };
+  return { makeSpace, fuse, room, tidy, refine, budget, reserve, amount, confirmOne, closeEgg, capacity };
 }
 // Lê a equipe e todas as peças, calcula a melhor distribuição (poder.js) e equipa peça por peça.
 // Só interage pela interface do jogo.
@@ -3506,7 +3509,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   async function budget(j) {
     const { bought } = await chrome.storage.local.get('bought');
     const vip = j.options.vip && bought?.account === account() && bought.until - Date.now() < 12 * DAY ? 25 : 0;
-    return { dia: Math.max(0, wallet('dia') - vip), gold: Math.max(0, wallet('gold') * 0.99 - Math.max(150000, j.budget.keep)) };
+    return { dia: Math.max(0, wallet('dia') - vip), gold: Math.max(0, wallet('gold') * 0.99 - routines.reserve(j)) };
   }
 
   async function openOffer(o) {
