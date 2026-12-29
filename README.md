@@ -22,6 +22,8 @@ Se você já usava a Sentinela como extensão, desative a antiga em `chrome://ex
 
 **Inventário cheio?** Em Espaço, **Forjar agora** junta de quatro em quatro os itens, heróis e pets livres até a raridade que você escolher, e depois para. Não toca no que está em uso, refinado ou com cadeado.
 
+**Tirou Míticos e pôs Elyon e Ellie?** É de propósito. Os dois quase não batem, mas dão bônus em % aos três DPS. O Poder cai um pouco na hora, e numa conta de verdade a EXP por minuto subiu de 38% a 49% no mesmo chefe. Se preferir tanque e curandeiro, desligue **Usar Amplificadores**.
+
 **A campanha parou?** Ela segura a fronteira quando ir mais longe cortaria muita EXP, e o diário diz com quanto Poder volta a avançar. Se quiser avançar mesmo assim, clique em **Ir para a fronteira** no jogo: ela segue dali até a equipe travar.
 
 Nada gasta diamantes, a menos que você ligue uma opção marcada com o diamante: **Comprar melhorias**, **Dar lances em leilões** ou **Manter o VIP**. Também começam desligadas **Incluir Incomuns**, **Vender repetidos até Raro**, **Vender o que sobra**, **Trocar na Loja do Abismo** e **Aceitar raridade menor**. A Sentinela usa ouro e fragmentos no refino e liga os boosts e as chaves guardados. Dinheiro de verdade ela nunca usa, e nunca vende o que tem **Selo de Valor**.
