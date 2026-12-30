@@ -28,6 +28,8 @@ Se você já usava a Sentinela como extensão, desative a antiga em `chrome://ex
 
 Nada gasta diamantes, a menos que você ligue uma opção marcada com o diamante: **Comprar melhorias**, **Dar lances em leilões** ou **Manter o VIP**. Também começam desligadas **Incluir Incomuns**, **Vender repetidos até Raro**, **Vender o que sobra**, **Trocar na Loja do Abismo** e **Aceitar raridade menor**. A Sentinela usa ouro e fragmentos no refino e liga os boosts e as chaves guardados. Dinheiro de verdade ela nunca usa, e nunca vende o que tem **Selo de Valor**.
 
+**Peça refinada que sobra vira fragmento.** Com **Vender o que sobra** e **Refinar peças até +6** ligados, ela desmancha as de +2 a +5, até Lendária, que a equipe não usa. Isso não se desfaz: ponha cadeado no que quiser guardar. O que tem Selo de Valor fica.
+
 ## Atualizar
 
 O Tampermonkey procura versões novas uma vez por dia e instala sozinho. Ele espera um momento em que você não esteja mexendo no computador e não haja janela em tela cheia. A versão nova começa a valer quando você recarrega o jogo.
