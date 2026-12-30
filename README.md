@@ -20,7 +20,7 @@ Se você já usava a Sentinela como extensão, desative a antiga em `chrome://ex
 3. Clique na plaquinha para ver o que ela já fez.
 4. Só **Parar**, o quadrado, encerra. Se a página recarregar, a sessão volta sozinha.
 
-**Inventário cheio?** Em Espaço, **Forjar agora** junta de quatro em quatro os itens, heróis e pets livres até a raridade que você escolher, e depois para. Não toca no que está em uso, refinado ou com cadeado.
+**Inventário cheio?** Em Espaço, **Forjar** junta de quatro em quatro o que está livre, e depois para. Você escolhe se quer tudo ou só itens, heróis ou pets, e até que raridade. Não toca no que está em uso, refinado ou com cadeado.
 
 **Tirou Míticos e pôs Elyon e Ellie?** É de propósito. Os dois quase não batem, mas dão bônus em % aos três DPS. O Poder cai um pouco na hora, e numa conta de verdade a EXP por minuto subiu de 38% a 49% no mesmo chefe. Se preferir tanque e curandeiro, desligue **Usar Amplificadores**.
 

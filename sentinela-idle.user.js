@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.8.7
+// @version     2.8.8
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -242,7 +242,7 @@ const PANEL_STYLE = `
   input[type=checkbox]{appearance:none;flex:none;width:20px;height:20px;border:2px solid #8a5a1c;border-radius:2px;background:#101119;box-shadow:0 0 0 1px #000;cursor:inherit}
   input[type=checkbox]:checked{border-color:#e0a63c;background:#101119 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 6' shape-rendering='crispEdges'%3E%3Cpath fill='%233ee0c4' d='M7 0h1v2h-1v1h-1v1h-1v1h-1v1h-2v-1h-1v-1h-1v-2h1v1h1v1h2v-1h1v-1h1v-1h1z'/%3E%3C/svg%3E") center/14px 11px no-repeat}
   /* Ação de uma vez só no meio das opções: contorno dourado, para não competir com o Iniciar. */
-  .now{gap:10px;margin-top:6px;cursor:default} .now:hover,.now:focus-within{background:none} .now label{color:var(--soft)}
+  .now{gap:8px;margin-top:6px;cursor:default;white-space:nowrap} .now>select{margin-left:0} .now:hover,.now:focus-within{background:none} .now label{color:var(--soft)}
   .now button{height:29px;padding:0 14px;border:1px solid var(--edge);border-radius:4px;font:400 15px/1 var(--label);letter-spacing:.04em;text-transform:uppercase;color:var(--gold);background:rgba(255,210,120,.07)}
   .now button:hover{color:#fff2c9;background:rgba(255,210,120,.2)} .now button:active{transform:translateY(1px)}
   select{height:29px;margin-left:4px;padding:0 6px;border:1px solid var(--faint);border-radius:3px;background:var(--pit);color:var(--text);color-scheme:dark}
@@ -281,7 +281,7 @@ function createPanel({ names, tasks, version, stock, enter, today, start, fuse, 
       ['sell', 'Vender comuns que sobram', 1, 'Quando falta vaga, vendo ao jogo os comuns livres que não servem para combinar.'],
       ['uncommon', 'Incluir Incomuns', 0, 'Os Incomuns livres também entram nas combinações e nas vendas.', 'sub'],
       ['clean', 'Vender repetidos até Raro', 0, 'De hora em hora, vendo ao jogo heróis repetidos e peças soltas até Raro. Os que ainda servem para a equipe ficam.'],
-      ['fuse', 'Forjar agora', 0, 'Só a Forja, na hora: junto de 4 em 4 os itens, heróis e pets livres até essa raridade. Não toco no que está em uso, refinado ou com cadeado, e guardo o melhor de cada peça e herói.', 'now']]]
+      ['fuse', 'Forjar', 0, 'Só a Forja, na hora. Escolha o que juntar, tudo ou só itens, heróis ou pets, e até que raridade. Junto de 4 em 4 o que está livre. Não toco no que está em uso, refinado ou com cadeado, e guardo o melhor de cada peça e herói.', 'now']]]
   ], [
     ['Heróis', 'agentes', [
       ['team', 'Trocar por quem rende mais', 1, 'Tier maior entra primeiro. No mesmo tier, quem deve render mais em 14 dias. Itens e pet vão junto. Quem chega em nível baixo derruba o Poder por algumas horas. Para passar da fronteira, o curandeiro e o tanque treinados da reserva entram e depois saem.'],
@@ -310,6 +310,7 @@ function createPanel({ names, tasks, version, stock, enter, today, start, fuse, 
   const QUEUE = 'Abro de cima para baixo e revejo a fila a cada lote. Segure e arraste para mudar a ordem. O número põe um limite.';
   const MARKED = { dungeon: ' São os baús com o símbolo M, de qualquer cor.', divino: ' Este vem de vencer um Portal Divino e costuma dar Lendário ou Mítico.' };
   const option = ([id, label, on, help, marks = '']) => marks === 'now' ? `<div class="opt now" data-help="${help}"><button id="${id}">${label}</button>
+    <select id="what" aria-label="O que forjar">${[['', 'Tudo'], ['item', 'Itens'], ['hero', 'Heróis'], ['pet', 'Pets']].map(([kind, name]) => `<option value="${kind}">${name}</option>`).join('')}</select>
     <label>até <select id="upto">${['Comum', 'Incomum', 'Raro', 'Épico'].map((name, r) => `<option value="${r}"${r === 1 ? ' selected' : ''}>${name}</option>`).join('')}</select></label></div>` :
     `<label class="opt ${marks}" data-help="${help}"><input id="${id}" type="checkbox" aria-description="${help}"${on ? ' checked' : ''}>
     ${label}${marks.includes('gem') ? '<span title="Gasta diamantes">' + sprite('gem') + '</span>' : ''}</label>`;
@@ -362,13 +363,14 @@ function createPanel({ names, tasks, version, stock, enter, today, start, fuse, 
   const FIRST = ['branco', 'ovo', 'divino'];
   let order = Object.keys(names), selected = FIRST, known = false, spot = null;
   const limits = {};
-  const prefs = chrome.storage.local.get(['order', 'selected', 'options', 'spot', 'upto']).then(saved => {
+  const prefs = chrome.storage.local.get(['order', 'selected', 'options', 'spot', 'upto', 'what']).then(saved => {
     const { order: before = [] } = saved;
     if (Array.isArray(saved.selected)) selected = order.filter(key => (before.includes(key) ? saved.selected : FIRST).includes(key));
     order = [...new Set([...before.filter(key => order.includes(key)), ...order])];
     for (const input of boxes) if (typeof saved.options?.[input.id] === 'boolean') input.checked = saved.options[input.id];
     known = !!saved.options;
     if (saved.upto) get('#upto').value = saved.upto;
+    if (saved.what) get('#what').value = saved.what;
     spot = saved.spot || null;
     place();
   });
@@ -379,7 +381,7 @@ function createPanel({ names, tasks, version, stock, enter, today, start, fuse, 
   function save() {
     known = true;
     const [, , values] = plan();
-    chrome.storage.local.set({ order, selected, options: values, upto: get('#upto').value });
+    chrome.storage.local.set({ order, selected, options: values, upto: get('#upto').value, what: get('#what').value });
     // Com a sessão rodando, a mudança vale na hora.
     if (running()) change(...plan());
   }
@@ -541,7 +543,7 @@ function createPanel({ names, tasks, version, stock, enter, today, start, fuse, 
     options.close();
     if (running()) say('Já vou para a Forja.');
     else wake();
-    fuse(Number(get('#upto').value), plan()[2]);
+    fuse(Number(get('#upto').value), get('#what').value, plan()[2]);
   };
   function mood(state, why) {
     bar.dataset.state = state;
@@ -1519,8 +1521,9 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
   // A pedido do jogador: junta tudo o que estiver livre até a raridade escolhida no painel. Relê a cada rodada,
   // porque o que volta da Forja pode formar outro grupo de quatro. Sempre fica o melhor de cada peça e herói.
   async function fuse(j) {
-    const top = j.options.fuse - 1, sum = j.fused ||= { made: 0, up: 0 }, kinds = ['item', 'hero'], rooms = [];
-    if (ready($('#tabs .nv[data-tab="pets"]'))) kinds.push('pet');
+    const top = j.options.fuse - 1, sum = j.fused ||= { made: 0, up: 0 }, rooms = [];
+    // O jogador escolhe no painel: tudo, ou só itens, heróis ou pets.
+    const kinds = ['item', 'hero', 'pet'].filter(kind => (!j.forging || kind === j.forging) && (kind !== 'pet' || ready($('#tabs .nv[data-tab="pets"]'))));
     const spare = async (kind, r) => {
       if (kind === 'item') await go('itens');
       const candidates = kind === 'pet' ? null : kind === 'hero' ? await heroCandidates([r], Infinity) : await itemCandidates([r]);
@@ -1550,7 +1553,7 @@ function createRoutines({ $, all, text, ready, click, wait, until, go, modal, re
       rooms.push(Math.max(0, capacity(kind)) + ' de ' + label(kind));
     }
     j.done = sum.made ? tally(sum.made, sum.up) + ' Vagas livres: ' + rooms.join(', ').replace(/, ([^,]+)$/, ' e $1') + '.' :
-      'Nada para combinar até ' + RARITY[top] + ': faltam quatro livres da mesma raridade.';
+      'Nada para combinar' + (j.forging ? ' em ' + label(j.forging) : '') + ' até ' + RARITY[top] + ': faltam quatro livres da mesma raridade.';
     j.options.fuse = 0;
     j.fused = null;
     note(j.done, true);
@@ -2527,7 +2530,8 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (j.options.tower && j.options.gear) await release(j);
     if (moves) await passPets(j);
     else if (!again && await feed(j, party, reserve)) return MIN;
-    return again ? MIN : HOUR;
+    // Com a equipe em troca, a transferência de EXP fica para a próxima visita, que vem logo.
+    return again ? MIN : moves && j.options.feed ? 5 * MIN : HOUR;
   }
   // Herói comprado para o lugar de alguém: a conta já foi feita antes de pagar.
   async function recruit(j, { name, rank, level, potential, out }) {
@@ -4637,13 +4641,14 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   }
   // O botão da Forja. Com a sessão rodando, ela entra na próxima brecha. Parada, abre uma só para isso, que
   // termina sozinha. As melhores peças e pets vão para a equipe antes, para não virarem material.
-  function fuse(top, { gear, pets }) {
+  function fuse(top, kind, { gear, pets }) {
     if (!job) {
       start([], {}, { continuous: true, gear });
       Object.assign(job, { once: true, dress: pets });
-      job.rewards.add('item');
+      if (!kind || kind === 'item') job.rewards.add('item');
     }
     job.options.fuse = top + 1;
+    job.forging = kind;
     job.due.fuse = 0;
   }
   function start(keys, remaining, options, since = Date.now()) {
