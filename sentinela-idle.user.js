@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Sentinela Idle
 // @namespace   https://github.com/andrade787/sentinela-idle-script
-// @version     2.8.9
+// @version     2.8.10
 // @description Fila de baús e ovos, equipe, inventário, Mercado e aventuras no Valor Idle. Encerre a sessão com Parar.
 // @match       https://valoridle.com.br/*
 // @run-at      document-idle
@@ -1844,7 +1844,9 @@ function createGear({ $, all, text, ready, click, wait, until, go, modal, report
     const account = await read();
     if (!account || account.team.length < 2) return false;
     const usable = account.items.filter(item => item.reach && item.rank >= 0);
-    const best = power.workshop(account.team, usable);
+    // Para passar da fronteira, vale mais quem segura a equipe viva. Somando só o Poder, o tanque e o curandeiro ficavam com
+    // as sobras: com o mesmo tanque, a equipe vencia o chefe em 21% das lutas, contra 84% assim (docs/10).
+    const siege = j.siege && !j.siege.over, best = power.workshop(siege ? account.team.map(h => h.role === 'DPS' ? h : { ...h, factor: 3 }) : account.team, usable);
     // Peça duas raridades abaixo da pior em uso não muda nada: não vale reler tudo por ela, e pode ser vendida.
     // Espaço vazio não conta: se houvesse peça para ele, ela já estaria no plano.
     j.gearFloor = Math.max(0, Math.min(...best.kits.flatMap(kit => power.SLOTS.map(slot => kit[slot]?.rank ?? 9))) - 1);
@@ -1877,7 +1879,7 @@ function createGear({ $, all, text, ready, click, wait, until, go, modal, report
 // Builds, pets, presentes, masmorras e Torre. Só interage pela interface.
 // Cada rotina devolve em quantos milissegundos quer ser chamada de novo.
 function createActivities({ $, all, text, ready, click, wait, until, go, modal, active, report, note, defer,
-  progress, visible, amount, closeEgg, capacity, account, log }, easy) {
+  progress, visible, amount, closeEgg, capacity, account, log }) {
   const MIN = 60000, HOUR = 60 * MIN;
   const valueOf = (selector, root) => text($(selector, root));
   const badge = tab => $('#tabs .nv[data-tab="' + tab + '"] .tb');
@@ -1888,11 +1890,12 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
 
   // docs/01, "Builds recomendadas": as habilidades padrão perdem até 65% de dano no
   // mapa. Com a build ativa, "Equipar melhores" também passa a respeitar o conjunto.
-  // Repetindo chefe, a build de Chefes rende de 2% a 7% mais nestes heróis, e com Isa e Zora a equipe ainda vence
-  // de um a dois mundos a mais. Nos outros, a de Mapa é igual ou melhor. A Elyon de Chefes protege menos, então
-  // espera a campanha folgada (docs/10).
-  const CHIEF = ['Aeron', 'Seraphine', 'Isa', 'Zora', 'Corrupt'];
-  const styleOf = (name, j) => j.options.farm && (CHIEF.includes(name) || (name === 'Elyon' && easy())) ? 'boss' : 'map';
+  // Repetindo chefe, a build de Chefes rende de 2% a 7% mais nestes heróis. Para passar da fronteira, fica a de Mapa: em
+  // 30/12, a mesma equipe venceu o chefe em 50% das lutas com ela, contra 12%. O Aeron de Chefes custa quase um mundo; com
+  // Isa e Zora dá empate. O Elyon fica sempre na de Mapa: a de Chefes tira o "Mude o Passado", que anula golpe de chefe, e
+  // não rende nem repetindo chefe (docs/10).
+  const CHIEF = ['Aeron', 'Seraphine', 'Isa', 'Zora', 'Corrupt'], OURS = [...CHIEF, 'Elyon'];
+  const styleOf = (name, j) => j.options.farm && !(j.siege && !j.siege.over) && CHIEF.includes(name) ? 'boss' : 'map';
   // O melhor par da Rey não está em nenhuma build do jogo. A Execução a faz parar 1 segundo a cada golpe, e a equipe
   // anda na média dos cinco. Repetindo chefe, trocar por Fome Sombria rende de 3% a 5% mais EXP até o nível 100 e de
   // 10% a 14% depois do 200 (docs/10). Só mexe no par que o próprio jogo monta: outro foi escolha do jogador.
@@ -1918,7 +1921,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
     const applied = { map: 0, boss: 0 };
     for (const key of party) {
       const card = $('#partyBar .pcard[data-act="hero"][data-id="' + key + '"]'), name = card?.title.split(' · ')[0];
-      const style = styleOf(name, j);
+      const style = styleOf(name, j), other = style === 'boss' ? 'map' : 'boss';
       if (!ready(card) || j.built.has(key + style)) continue;
       report('Builds', 'Conferindo as habilidades da equipe.');
       click(card);
@@ -1926,10 +1929,10 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
       if (!sheet) defer('A ficha do herói não abriu.', 10 * MIN);
       await wait(350);
       const build = $('.rb-' + style, modal());
-      // Outra build ativa foi escolha do jogador. Não troca. A de Mapa também é a que as versões antigas aplicavam.
-      const chosen = $('.rb-c.on', modal());
+      // Outra build ativa foi escolha do jogador. Não troca. As de Mapa e de Chefes são as que a própria Sentinela aplica.
+      const chosen = $('.rb-c.on', modal()), ours = chosen?.matches('.rb-' + other) && (style === 'boss' || (j.options.farm && OURS.includes(name)));
       const button = $('[data-act="bldUse"][data-k="' + style + '"][data-id="' + key + '"]', build);
-      if (build && (!chosen || (style === 'boss' && chosen.matches('.rb-map'))) && ready(button)) {
+      if (build && (!chosen || ours) && ready(button)) {
         click(button);
         if (!await until(() => $('.rb-' + style + '.on', modal()), 4000)) defer('Build sem confirmação na ficha.', 10 * MIN);
         applied[style]++;
@@ -1940,6 +1943,7 @@ function createActivities({ $, all, text, ready, click, wait, until, go, modal, 
           'Repetindo chefe, a equipe rende até 14% mais EXP.', true);
       }
       j.built.add(key + style);
+      j.built.delete(key + other);
       const close = $('.mclose[data-act="closeModal"]', modal());
       if (ready(close)) click(close);
       await wait(350);
@@ -2505,14 +2509,16 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   async function team(j) {
     if (j.siege && !j.siege.over && j.options.farm) return 10 * MIN;
     const swaps = j.siege?.swaps || [];
-    j.siege = undefined;
     await go('jogar');
     if (slots().length !== 5) return 10 * MIN;
     // A projeção depende do ritmo de EXP, que o jogo leva uns minutos para medir. Só perdendo na fronteira, ele nem
-    // mede: vale o ritmo da última sessão.
+    // mede: vale o ritmo da última sessão. Quem entrou só para passar da fronteira sai sem esperar por isso.
     await loaded;
-    const pace = amount(valueOf('.xpm b'));
-    if (/medindo/i.test(valueOf('.xpm b')) && !(j.rate ||= wall?.rate)) return 3 * MIN;
+    const pace = amount(valueOf('.xpm b')), unsure = /medindo/i.test(valueOf('.xpm b')) && !(j.rate ||= wall?.rate);
+    if (unsure && !swaps.length) return 3 * MIN;
+    // As habilidades voltam às de repetir chefe, mesmo que ninguém mude de lugar.
+    if (j.siege) j.due.builds = 0;
+    j.siege = undefined;
     j.rate = pace || j.rate;
     if (pace > 0 && wall) setWall({ ...wall, rate: pace });
     let party = lineup();
@@ -2535,7 +2541,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     };
     let reserve = await scout(j, party, bench()), moves = 0, checks = 0, move = await hired(j, party, reserve);
     j.teamAt = Date.now();
-    while (moves < 5 && !(moves && j.scene && j.scene.crew.length !== party.length) && (move ||= returning() || nextMove(j, party, reserve))) {
+    while (moves < 5 && !(moves && j.scene && j.scene.crew.length !== party.length) && (move ||= returning() || (unsure ? null : nextMove(j, party, reserve)))) {
       const { hero, out, shooter, back } = move;
       move = null;
       // A escolha usou o atributo estimado pela carta. Confere os de verdade antes de trocar.
@@ -2562,13 +2568,18 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       changed(j);
       // Quem abre o jogo e vê um Épico na vaga de um Mítico quer saber o porquê já na primeira linha.
       const helps = hero.role === 'Amplificador' && INSTEAD[out?.role];
-      if (back) note(hero.name + ' volta no lugar de ' + out.name + '. A campanha travou, e repetindo chefe esta equipe cresce mais.', true);
+      if (back) note((hero.name === out.name ? hero.name + ' nível ' + hero.level + ' volta no lugar da cópia nível ' + out.level : hero.name + ' volta no lugar de ' + out.name) +
+        '. A campanha travou, e repetindo chefe esta equipe cresce mais.', true);
       else note(hero.name + ' ' + RARITY[hero.rank] + (out ? ' no lugar de ' + out.name + ' ' + RARITY[out.rank] : ' na vaga livre') + (helps ? ', para a equipe crescer mais rápido' : '') +
         '. Potencial ' + hero.potential + ', nível ' + (hero.level || 1) +
         (out ? ', contra potencial ' + out.potential + ', nível ' + (out.level || 1) : '') + '.' + (hero.power < out?.power ? ' O Poder cai até ele subir de nível.' : '') +
         (later > 1 ? ' Em ' + HORIZON + ' dias deve ter ' + later.toFixed(1).replace('.', ',') + ' vezes o Poder de quem saiu' +
           (hero.rank < out.rank ? ', porque raridade menor gasta menos EXP por nível.' : '.') : '') +
         (helps ? ' Os bônus dele valem para a equipe toda e, nos chefes repetidos, rendem mais que ' + helps + '.' : ''), true);
+    }
+    if (unsure) {
+      if (moves) await passPets(j);
+      return 3 * MIN;
     }
     // Vaga preenchida muda a conta inteira: relê tudo antes de seguir.
     const again = j.scene && j.scene.crew.length !== party.length;
@@ -2896,7 +2907,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       if (needs[world] > 0) list.push({ world, need: needs[world] });
     }
     // Deixa o mapa no mundo em que a equipe está.
-    if (moved && wall?.world >= 0) await bossOf(wall.world);
+    if (moved) await bossOf(repeating() ? wall.world : top);
     return list;
   }
   const yieldOf = ({ world, need }, strength, stage) => (world + 2.3) / lasts(need / strength) * faded(stage - world * 10 - 9) * (pays(need, strength) ? LOOT : 1);
@@ -2947,41 +2958,75 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     if (j.siege) j.siege.over = false;
     j.due.farm = Math.min(j.due.farm, Date.now() + 2500);
   }
-  // Para passar da fronteira, o curandeiro entra no lugar do DPS mais fraco. Se ainda travar, o tanque entra no lugar do
-  // Amplificador mais fraco. Vencem chefes que pedem 80% do Poder, contra 55% dos três DPS com os dois Amplificadores.
-  // Só com gente treinada: abaixo de 60% do nível do melhor DPS, passam menos. E só de passagem: quem sai não ganha
-  // EXP na reserva, e um dia inteiro fora já custa um quarto do Poder da semana (docs/10).
-  const STEPS = [{ role: 'Curandeiro', instead: 'DPS', least: 2 }, { role: 'Tanque', instead: 'Amplificador', least: 1 }];
-  const TRAINED = 0.6, LIGHT = 0.5, HEAVY = 1.2, STRONGER = 1.15;
+  // O jogador desligou "Avançar sozinho" com a mão: a campanha para aqui, como se tivesse travado, e volta a repetir chefe.
+  function halt(j) {
+    const front = valueOf('#panel [data-act="goFront"] b');
+    j.push = false;
+    if (wall && front) setWall({ ...wall, front, since: Date.now(), power: Math.max(tested(j, power()), wall.front === front && wall.power || 0) });
+    j.due.farm = Math.min(j.due.farm, Date.now() + 2500);
+  }
+  // Para passar da fronteira, o curandeiro entra no lugar do DPS mais fraco. Se ainda perder, o tanque entra no lugar de um
+  // Amplificador, mesmo na metade do nível dos DPS. O Elyon nunca sai: sem o "Mude o Passado", que anula golpe de chefe,
+  // ela perde 2,6 mundos. "most" é quanto o chefe pode pedir do Poder da equipe do momento para o passo ainda vencer uma
+  // luta em dez. É só de passagem: quem sai não ganha EXP na reserva, e um dia inteiro fora já custa um quarto do Poder
+  // da semana (docs/10).
+  const STEPS = [{ role: 'Curandeiro', instead: 'DPS', least: 2, trained: 0.6, most: 1.5 }, { role: 'Tanque', instead: 'Amplificador', least: 1, trained: 0.5, most: 1.7 }];
+  const LIGHT = 0.5, STRONGER = 1.15, VETERAN = 1.4, LOSSES = 3;
+  const EVEN = { atk: 80, def: 80, as: 80, ms: 80, crit: 80, sup: 80 };
+  const might = ({ role, rank, level }) => formula.powerOf({ role, rank, level, base: EVEN }, []);
   async function siege(j, need, strength, stuck) {
-    if (!j.options.team || !boosted(j) || j.siege?.over || (j.siege && !stuck)) return false;
-    if (need > strength * HEAVY || (!stuck && need < strength * LIGHT)) return false;
+    if (!j.options.team || !j.options.helpers || j.siege?.over || (j.siege && !stuck) || (!stuck && need < strength * LIGHT)) return false;
     // Sem o jogador pedir, só tenta outra vez com a equipe mais forte.
     if (!j.push && !j.siege && strength < j.tried * STRONGER) return false;
-    const party = lineup(), step = STEPS.find(({ role }) => !covered(party, role)), team = role => party.filter(m => m.role === role);
-    if (!step || team(step.instead).length <= step.least) return false;
-    const out = team(step.instead).filter(m => !j.chosen.has(m.id)).sort((a, b) => (step.least > 1 ? 0 : a.rank - b.rank) || a.power - b.power)[0];
+    let party = lineup();
+    const step = STEPS.find(({ role }) => !covered(party, role)), team = role => party.filter(m => m.role === role);
+    if (!step || need > strength * step.most || team(step.instead).length <= step.least || Date.now() < j.absent?.[step.role]) return false;
+    const out = team(step.instead).filter(m => !j.chosen.has(m.id) && m.name !== 'Elyon').sort((a, b) => (step.least > 1 ? 0 : a.rank - b.rank) || a.power - b.power)[0];
     if (!out) return false;
+    // Logo que a sessão começa, a equipe ainda não foi lida, porque espera o jogo medir a EXP (team). Aqui não espera.
+    const crew = j.scene?.crew || (await gear.read())?.team || [], level = Math.max(...crew.filter(h => h.role === 'DPS').map(h => h.level)) * step.trained;
     await go('agentes');
-    const level = Math.max(...j.scene.crew.filter(h => h.role === 'DPS').map(h => h.level)) * TRAINED;
-    const hero = (await until(() => $('#panel .ag-team'), 5000) ? bench() : []).filter(h => h.role === step.role && h.level >= level).sort((a, b) => b.power - a.power)[0];
-    if (!hero) { await go('jogar'); return false; }
-    report('Equipe', hero.name + ' entra para passar da fronteira.');
-    await enlist(hero, out);
-    j.lineup = ids(party.map(m => m === out ? hero : m));
-    j.siege ||= { swaps: [] };
-    j.siege.swaps.push({ came: hero.id, left: out.id });
-    progress();
+    const reserve = await until(() => $('#panel .ag-team'), 5000) ? bench() : [];
+    const hero = crew.length && reserve.filter(h => h.role === step.role && h.level >= level).sort((a, b) => b.power - a.power)[0];
+    if (!hero) {
+      // Ninguém treinado agora. Se foi a tela que não abriu, tenta de novo logo.
+      (j.absent ||= {})[step.role] = Date.now() + (crew.length && reserve.length ? 30 : 2) * MIN;
+      await go('jogar');
+      return false;
+    }
+    const swap = async (hero, out) => {
+      report('Equipe', hero.name + ' entra para passar da fronteira.');
+      await enlist(hero, out);
+      party = party.map(m => m === out ? { ...hero, slot: out.slot } : m);
+      j.lineup = ids(party);
+      // Quem sai já tinha entrado agora há pouco: na volta, a vaga vai direto para o dono dela.
+      const { swaps } = j.siege ||= { swaps: [], from: strength }, passing = swaps.find(s => s.came === out.id);
+      if (passing) passing.came = hero.id;
+      else swaps.push({ came: hero.id, left: out.id });
+      progress();
+    };
+    await swap(hero, out);
+    // Um novato que ainda está subindo de nível dá a vez à cópia já treinada, se ela continua na reserva.
+    const trained = [];
+    for (const m of party.filter(m => m.id !== hero.id && !j.chosen.has(m.id))) {
+      const now = crew.find(h => h.id === m.id), old = now && reserve.filter(h => h.name === m.name && h.id !== m.id).sort((a, b) => might(b) - might(a))[0];
+      if (!old || might(old) < might(now) * VETERAN) continue;
+      await swap(old, m);
+      trained.push(old.name + ' nível ' + old.level + ' no lugar da cópia nível ' + now.level);
+    }
     changed(j);
-    note(hero.name + ' no lugar de ' + out.name + ' para passar da fronteira. ' + out.name + ' volta quando a campanha travar' +
+    note(hero.name + ' no lugar de ' + out.name + ' para passar da fronteira. ' + (trained.length ? 'Também ' + trained.join(' e ') + '. ' : '') + out.name + ' volta quando a campanha travar' +
       (step.role === 'Tanque' ? '.' : ', porque na reserva não ganha EXP.'), true, 'farm');
     return true;
   }
+  // A equipe de sempre tem uns 15% mais Poder que a de passar da fronteira. Sem contar isso, ela pareceria mais forte ao
+  // voltar, e a campanha tentaria tudo outra vez em seguida.
+  const tested = (j, strength) => Math.max(strength, j.siege?.from || 0);
   // A campanha parou de avançar: a equipe de sempre volta na próxima conferida (team).
   function retreat(j, strength) {
     if (!j.siege || j.siege.over) return;
     j.siege.over = true;
-    j.tried = strength;
+    j.tried = tested(j, strength);
     j.due.team = Date.now() + 1500;
   }
   // O próprio jogo conta vitórias e derrotas de cada fase: Relatório > Rendimento por fase.
@@ -3016,7 +3061,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     }
     const known = wall?.front === front ? wall : null, again = repeating() && known;
     const next = { front, need, limit: wall?.limit, slope: wall?.slope, used: wall?.slope, loot: pays(best.need, strength), asks: best.need, share: best.need / strength, at: strength, world,
-      since: again ? known.since : Date.now(), power: again ? known.power : Math.max(strength, known?.power || 0) };
+      since: again ? known.since : Date.now(), power: again ? known.power : Math.max(tested(j, strength), known?.power || 0) };
     next.back = Math.max(enough(next.power, need, next.limit), held ? await freed(stageOf(front), strength) : 0);
     // Fora do chefe, quem mudou de fase foi o jogador. Com "Avançar sozinho" desligado, a equipe ficaria parada lá.
     if (again && known.world === world && await atBoss(world)) { setWall(next); return 5 * MIN; }
@@ -3052,19 +3097,35 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
     // Quem decide se a equipe passa é o chefe do mundo da fronteira.
     const gate = charted() ? ASKS[Math.floor(stage / 10)] : need;
     if (j.push && await siege(j, gate, strength)) {
-      j.front = { text: front, since: Date.now() };
+      // Quem ligou "Avançar sozinho" longe da fronteira ainda vai pular para ela na próxima conferida.
+      j.front = null;
       return MIN / 4;
     }
     if (auto) {
       if (j.front?.text !== front) j.front = { text: front, since: Date.now() };
-      // Fronteira fora de alcance, ou que venceu esta equipe há pouco, não precisa de outra espera.
-      const held = !j.push && await keeps(stage, strength) < HALT;
-      const quick = known && !j.siege, tired = Date.now() - j.front.since >= (quick ? QUICK : STUCK);
-      if (!held && chance && !tired && (j.push || !first || ripe)) return quick ? QUICK : 2 * MIN;
-      if (!held && tired && await siege(j, gate, strength, true)) {
-        j.front = { text: front, since: Date.now() };
-        return MIN / 4;
+      // Fronteira fora de alcance, ou que venceu esta equipe há pouco, não precisa de outra espera. Pedido do jogador
+      // tem todas as tentativas.
+      const held = !j.push && await keeps(stage, strength) < HALT, quick = known && !j.siege && !j.push;
+      // Na derrota, o jogo volta uma fase e vence três lutas antes de tentar outra vez. Voltar para a fronteira na hora dá
+      // umas três vezes mais tentativas no mesmo tempo. Mais longe que uma fase, foi o jogador que escolheu.
+      const here = $('#panel .m2-node.here'), at = here ? Number(here.dataset.s) : NaN, again = $('#panel [data-act="goFront"]');
+      if (at !== stage && !held && chance && ready(again) && (at === stage - 1 || (first && j.push))) {
+        // Só conta derrota de quem já estava na fronteira com esta equipe.
+        if (j.front.met) j.front.lost = (j.front.lost || 0) + 1;
+        click(again);
+        await wait(400);
+        j.front.met = true;
       }
+      if (at === stage) j.front.met = true;
+      const { lost = 0, asked } = j.front, tired = Date.now() - j.front.since >= (quick ? QUICK : STUCK) || lost >= (quick ? 2 : 2 * LOSSES);
+      if (!held && (tired || (lost >= LOSSES && !asked))) {
+        if (await siege(j, gate, strength, true)) {
+          j.front = { text: front, since: Date.now() };
+          return MIN / 4;
+        }
+        j.front.asked = true;
+      }
+      if (!held && chance && !tired && (j.push || !first || ripe)) return j.push || j.siege || need > strength * LIGHT ? MIN / 3 : 2 * MIN;
       j.push = false;
       retreat(j, strength);
       return settle(j, front, strength, need, held);
@@ -3077,7 +3138,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
       setWall({ front, need, limit, slope, power: known?.power || 0, since: Date.now() });
       j.front = { text: front, since: Date.now() };
       note('Campanha: avançando de ' + front + '.');
-      return QUICK * 1.05;
+      return MIN / 3;
     }
     j.front ||= { text: front, since: Date.now() };
     // O melhor chefe muda junto com o Poder da equipe e com o ritmo das lutas.
@@ -3207,7 +3268,7 @@ function createGrowth({ $, all, text, ready, click, wait, until, go, modal, repo
   // Por que a equipe está naquele chefe, para quem abrir o diário.
   const plan = () => repeating() ? 'Repetindo o chefe do ' + worldName(wall.world) + '.' + (wall.back ? ' Volto a avançar com uns ' + short(wall.back) + ' de Poder.' : '') : '';
 
-  return { team, watch, arrived, petOffer, passPets, farm, push, boosts, vip, recruit, spares, atHome, easy, holds, plan };
+  return { team, watch, arrived, petOffer, passPets, farm, push, halt, boosts, vip, recruit, spares, atHome, easy, holds, plan };
 }
 // Mercado entre jogadores: recebe as vendas, anuncia o que sobra, compra e dá lances no que mais
 // fortalece a equipe. Só interage pela interface. Regras e preços em docs/05 e docs/10.
@@ -4282,7 +4343,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
   const tools = { ...kit, amount: routines.amount, confirmOne: routines.confirmOne, closeEgg: routines.closeEgg, capacity: routines.capacity };
   const power = createPower();
   const gear = createGear(tools, power);
-  const activities = createActivities(tools, () => growth.easy());
+  const activities = createActivities(tools);
   const growth = createGrowth(tools, power, gear);
   const market = createMarket(tools, power, gear, growth, routines);
   const hasTab = tab => ready($('#tabs .nv[data-tab="' + tab + '"]'));
@@ -4835,6 +4896,7 @@ function createMarket({ $, all, text, ready, click, wait, until, go, modal, repo
     // Sentinela dá na caixa também chega aqui como se fosse da pessoa, mas sem um toque de verdade antes.
     if (job.options.farm && (event.target.closest?.('[data-act="goFront"],.m2-node.front') ||
       (event.target.matches?.('[data-chg="auto"]') && event.target.checked && Date.now() - lastTouch < 1000))) growth.push(job);
+    if (job.options.farm && event.target.matches?.('[data-chg="auto"]') && !event.target.checked && Date.now() - lastTouch < 1000) growth.halt(job);
     if (job.paused || !event.target.closest?.('[data-act],#modal,.fu-stage')) return;
     job.epoch++;
     job.resumeAt = Date.now() + 850;
